@@ -1,268 +1,198 @@
-#if canImport(UIKit)
+import CoreGraphics
 import LayoutCore
-import UIKit
 
-/// 纵向页面自上而下提供可用宽度，最小高度仅作用于当前容器。
-public struct LayoutProposal: Sendable {
-  public var width: CGFloat?
-  public var minimumHeight: CGFloat
+// MARK: - 内部子节点扁平展开协议（不污染 protocol Layout）
 
-  public init(width: CGFloat? = nil, minimumHeight: CGFloat = 0) {
-    self.width = width
-    self.minimumHeight = minimumHeight
-  }
+protocol _LayoutChildrenProvider {
+    func _collectChildren(into buffer: inout [any Layout])
 }
 
-/// 将强类型表达式一次性展开成值树与主线程引用表。
-@MainActor
-public protocol LayoutContent {
-  func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?)
+func _collectLayoutChildren(_ layout: any Layout) -> [any Layout] {
+    var result: [any Layout] = []
+    if let provider = layout as? any _LayoutChildrenProvider {
+        provider._collectChildren(into: &result)
+    } else {
+        result.append(layout)
+    }
+    return result
 }
 
-/// 叶子和容器统一使用固定内框与可累加的外边距。
-@MainActor
-public protocol ViewLayoutElement: LayoutContent {
-  var fixedSize: CGSize? { get set }
-  var insets: LayoutInsets { get set }
-  func spec(views: inout [UIView], proposal: LayoutProposal) -> LayoutSpec<Int>
-}
+// MARK: - Builder 结构节点（全量条件 Sendable）
 
-public extension ViewLayoutElement {
-  func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-    nodes.append(spec(views: &views, proposal: .init(width: width)))
-  }
+public struct EmptyLayout: Layout, Sendable, _LayoutChildrenProvider {
+    public init() {}
 
-  func size(width: CGFloat, height: CGFloat) -> Self {
-    var copy = self
-    copy.fixedSize = CGSize(width: width, height: height)
-
-    return copy
-  }
-
-  func padding(_ edges: LayoutInsets) -> Self {
-    var copy = self
-    copy.insets.add(edges)
-
-    return copy
-  }
-
-  func padding(_ all: CGFloat) -> Self {
-    padding(.init(top: all, left: all, bottom: all, right: all))
-  }
-
-  func when(_ enabled: Bool, _ change: (Self) -> Self) -> Self {
-    enabled ? change(self) : self
-  }
-}
-
-/// 保留子类类型，允许对原实例局部更新。
-public struct LayoutLeaf<View: UIView>: ViewLayoutElement {
-  public let view: View
-  var rowHeight: ViewLayout.RowHeight?
-  public var fixedSize: CGSize?
-  public var insets = LayoutInsets()
-
-  public func spec(views: inout [UIView], proposal: LayoutProposal) -> LayoutSpec<Int> {
-    let slot = views.count
-    views.append(view)
-
-    if let fixedSize {
-      return .leaf(slot, size: fixedSize, insets: insets)
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(.zero)))
     }
 
-    if let rowHeight {
-      guard let available = proposal.width else {
-        preconditionFailure("ViewLayout.row 需要有限的容器宽度。横向栈的子项请使用 leaf 或指定 size。")
-      }
+    func _collectChildren(into buffer: inout [any Layout]) {}
+}
 
-      let width = max(0, available - insets.width)
-      let height = width > 0 ? rowHeight.measure(view, width: width) : 0
+public struct OptionalLayout<Wrapped: Layout>: Layout, _LayoutChildrenProvider {
+    public var wrapped: Wrapped?
 
-      return .leaf(slot, size: CGSize(width: width, height: height), insets: insets)
+    public init(_ wrapped: Wrapped?) {
+        self.wrapped = wrapped
     }
 
-    let natural = view.intrinsicContentSize
-    let size = CGSize(width: max(0, natural.width), height: max(0, natural.height))
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        wrapped?.layout(in: constraints)
+            ?? LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(.zero)))
+    }
 
-    return .leaf(slot, size: size, insets: insets)
-  }
+    func _collectChildren(into buffer: inout [any Layout]) {
+        guard let wrapped else { return }
+        if let provider = wrapped as? any _LayoutChildrenProvider {
+            provider._collectChildren(into: &buffer)
+        } else {
+            buffer.append(wrapped)
+        }
+    }
 }
 
-public struct LayoutStack<Content: LayoutContent>: ViewLayoutElement {
-  let axis: LayoutAxis
-  let spacing: CGFloat
-  let alignment: LayoutAlignment
-  let content: Content
-  public var fixedSize: CGSize?
-  public var insets = LayoutInsets()
+extension OptionalLayout: Sendable where Wrapped: Sendable {}
 
-  public func spec(views: inout [UIView], proposal: LayoutProposal) -> LayoutSpec<Int> {
-    let width = fixedSize?.width ?? proposal.width.map { max(0, $0 - insets.width) }
-    let minimum = CGSize(width: width ?? 0, height: max(0, proposal.minimumHeight - insets.height))
-    var children: [LayoutSpec<Int>] = []
-    content.append(to: &children, views: &views, width: axis == .horizontal ? nil : width)
+public enum EitherLayout<First: Layout, Second: Layout>: Layout, _LayoutChildrenProvider {
+    case first(First)
+    case second(Second)
 
-    return .stack(axis, children, spacing: spacing, fixed: fixedSize, insets: insets,
-                  minimum: minimum, alignment: alignment)
-  }
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        switch self {
+        case .first(let first): first.layout(in: constraints)
+        case .second(let second): second.layout(in: constraints)
+        }
+    }
+
+    func _collectChildren(into buffer: inout [any Layout]) {
+        switch self {
+        case .first(let first):
+            if let provider = first as? any _LayoutChildrenProvider {
+                provider._collectChildren(into: &buffer)
+            } else {
+                buffer.append(first)
+            }
+        case .second(let second):
+            if let provider = second as? any _LayoutChildrenProvider {
+                provider._collectChildren(into: &buffer)
+            } else {
+                buffer.append(second)
+            }
+        }
+    }
 }
 
-/// 限定命名空间，允许与 SwiftUI 同文件使用。
-@MainActor
-public enum ViewLayout {
-  /// 将已有视图包装为可应用布局修饰器的强类型叶子。
-  public static func leaf<View: UIView>(_ view: View) -> LayoutLeaf<View> {
-    LayoutLeaf(view: view)
-  }
+extension EitherLayout: Sendable where First: Sendable, Second: Sendable {}
 
-  /// 在纵向容器中占满可用宽度，按给定策略测量高度。
-  public static func row<V: UIView>(_ view: V, height: RowHeight = .fitting) -> LayoutLeaf<V> {
-    LayoutLeaf(view: view, rowHeight: height)
-  }
+public struct ArrayLayout<Element: Layout>: Layout, _LayoutChildrenProvider {
+    public var elements: [Element]
 
-  public enum RowHeight {
-    case fixed(CGFloat)
-    case fitting
-    case autoLayout
+    public init(_ elements: [Element]) {
+        self.elements = elements
+    }
 
-    @MainActor
-    fileprivate func measure(_ view: UIView, width: CGFloat) -> CGFloat {
-      switch self {
-      case let .fixed(value):
-        return value
-      case .fitting:
-        let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
-
-        return ceil(view.sizeThatFits(limit).height)
-      case .autoLayout:
-        let size = view.systemLayoutSizeFitting(
-          CGSize(width: width, height: 0),
-          withHorizontalFittingPriority: .required,
-          verticalFittingPriority: .fittingSizeLevel
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        var items: [LayoutResult] = []
+        var maxW: CGFloat = 0
+        var maxH: CGFloat = 0
+        for element in elements {
+            let r = element.layout(in: constraints)
+            maxW = max(maxW, r.frame.width)
+            maxH = max(maxH, r.frame.height)
+            items.append(r)
+        }
+        return LayoutResult(
+            frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: maxW, height: maxH))),
+            children: items
         )
-
-        return ceil(size.height)
-      }
-    }
-  }
-
-  /// 一次取得多个带有具体视图类型的布局引用。
-  public static func leaves<each View: UIView>(_ views: repeat each View) -> (repeat LayoutLeaf<each View>) {
-    (repeat leaf(each views))
-  }
-
-  public static func VStack<C: LayoutContent>(
-    spacing: CGFloat = 0, alignment: LayoutAlignment = .start, @LayoutBuilder _ content: () -> C
-  ) -> LayoutStack<C> {
-    LayoutStack(axis: .vertical, spacing: spacing, alignment: alignment, content: content())
-  }
-
-  public static func HStack<C: LayoutContent>(
-    spacing: CGFloat = 0, alignment: LayoutAlignment = .start, @LayoutBuilder _ content: () -> C
-  ) -> LayoutStack<C> {
-    LayoutStack(axis: .horizontal, spacing: spacing, alignment: alignment, content: content())
-  }
-
-  public static func OverlayStack<C: LayoutContent>(
-    alignment: LayoutAlignment = .start, @LayoutBuilder _ content: () -> C
-  ) -> LayoutStack<C> {
-    LayoutStack(axis: .overlay, spacing: 0, alignment: alignment, content: content())
-  }
-
-  public struct Spacer: LayoutContent {
-    let minimum: CGFloat
-
-    public init(minimum: CGFloat = 0) {
-      self.minimum = minimum
     }
 
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-      nodes.append(.spacer(minimum: minimum))
+    func _collectChildren(into buffer: inout [any Layout]) {
+        for element in elements {
+            if let provider = element as? any _LayoutChildrenProvider {
+                provider._collectChildren(into: &buffer)
+            } else {
+                buffer.append(element)
+            }
+        }
     }
-  }
 }
 
-/// iOS 15 支持函数参数包，但不能实例化存有参数包的泛型类型。
-@resultBuilder @MainActor
+extension ArrayLayout: Sendable where Element: Sendable {}
+
+public struct TupleLayout<each Child: Layout>: Layout, _LayoutChildrenProvider {
+    public var children: (repeat each Child)
+
+    public init(_ children: repeat each Child) {
+        self.children = (repeat each children)
+    }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        var items: [LayoutResult] = []
+        var maxW: CGFloat = 0
+        var maxH: CGFloat = 0
+        for child in repeat each children {
+            let r = child.layout(in: constraints)
+            maxW = max(maxW, r.frame.width)
+            maxH = max(maxH, r.frame.height)
+            items.append(r)
+        }
+        return LayoutResult(
+            frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: maxW, height: maxH))),
+            children: items
+        )
+    }
+
+    func _collectChildren(into buffer: inout [any Layout]) {
+        for child in repeat each children {
+            if let provider = child as? any _LayoutChildrenProvider {
+                provider._collectChildren(into: &buffer)
+            } else {
+                buffer.append(child)
+            }
+        }
+    }
+}
+
+extension TupleLayout: Sendable where repeat each Child: Sendable {}
+
+// MARK: - @LayoutBuilder
+
+@resultBuilder
 public enum LayoutBuilder {
-  public static func buildExpression<C: LayoutContent>(_ content: C) -> C { content }
+    public static func buildExpression<C: Layout>(_ expression: C) -> C {
+        expression
+    }
 
-  public static func buildExpression<V: UIView>(_ view: V) -> LayoutLeaf<V> {
-    ViewLayout.leaf(view)
-  }
+    public static func buildBlock() -> EmptyLayout {
+        EmptyLayout()
+    }
 
-  public static func buildExpression<V: UIView>(_ view: V?) -> Maybe<LayoutLeaf<V>> {
-    Maybe(value: view.map { ViewLayout.leaf($0) })
-  }
+    public static func buildBlock<C: Layout>(_ child: C) -> C {
+        child
+    }
 
-  public static func buildExpression<V: UIView>(_ views: [V]) -> Many<LayoutLeaf<V>> {
-    Many(values: views.map { ViewLayout.leaf($0) })
-  }
+    public static func buildBlock<each C: Layout>(_ children: repeat each C) -> TupleLayout<repeat each C> {
+        TupleLayout(repeat each children)
+    }
 
-  public static func buildBlock() -> Empty { Empty() }
+    public static func buildOptional<C: Layout>(_ component: C?) -> OptionalLayout<C> {
+        OptionalLayout(component)
+    }
 
-  public static func buildPartialBlock<C: LayoutContent>(first value: C) -> C { value }
+    public static func buildEither<First: Layout, Second: Layout>(first component: First) -> EitherLayout<First, Second> {
+        .first(component)
+    }
 
-  public static func buildPartialBlock<L, R>(accumulated: L, next: R) -> Pair<L, R> {
-    Pair(left: accumulated, right: next)
-  }
+    public static func buildEither<First: Layout, Second: Layout>(second component: Second) -> EitherLayout<First, Second> {
+        .second(component)
+    }
 
-  public static func buildArray<C: LayoutContent>(_ values: [C]) -> Many<C> {
-    Many(values: values)
-  }
+    public static func buildArray<C: Layout>(_ components: [C]) -> ArrayLayout<C> {
+        ArrayLayout(components)
+    }
 
-  public static func buildOptional<C: LayoutContent>(_ value: C?) -> Maybe<C> {
-    Maybe(value: value)
-  }
-
-  public static func buildEither<L, R>(first value: L) -> Choice<L, R> { .first(value) }
-  public static func buildEither<L, R>(second value: R) -> Choice<L, R> { .second(value) }
-  public static func buildLimitedAvailability<C: LayoutContent>(_ value: C) -> C { value }
+    public static func buildLimitedAvailability<C: Layout>(_ component: C) -> C {
+        component
+    }
 }
-
-public extension LayoutBuilder {
-  struct Empty: LayoutContent {
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {}
-  }
-
-  struct Pair<L: LayoutContent, R: LayoutContent>: LayoutContent {
-    let left: L
-    let right: R
-
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-      left.append(to: &nodes, views: &views, width: width)
-      right.append(to: &nodes, views: &views, width: width)
-    }
-  }
-
-  struct Maybe<C: LayoutContent>: LayoutContent {
-    let value: C?
-
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-      value?.append(to: &nodes, views: &views, width: width)
-    }
-  }
-
-  struct Many<C: LayoutContent>: LayoutContent {
-    let values: [C]
-
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-      for value in values {
-        value.append(to: &nodes, views: &views, width: width)
-      }
-    }
-  }
-
-  enum Choice<L: LayoutContent, R: LayoutContent>: LayoutContent {
-    case first(L)
-    case second(R)
-
-    public func append(to nodes: inout [LayoutSpec<Int>], views: inout [UIView], width: CGFloat?) {
-      switch self {
-      case let .first(value): value.append(to: &nodes, views: &views, width: width)
-      case let .second(value): value.append(to: &nodes, views: &views, width: width)
-      }
-    }
-  }
-}
-#endif

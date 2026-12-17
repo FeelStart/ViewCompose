@@ -1,0 +1,95 @@
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+import AppKit
+import LayoutCore
+
+// MARK: - AppKit 极简适配层（支持主线程直连存量 NSView）
+
+struct ApplyNSViewPayload: Sendable {
+    let run: @MainActor @Sendable (CGRect) -> Void
+}
+
+/// 包装已有 NSView（刻意非 Sendable，防止误传去后台异步布局）
+public struct NSViewLeaf: Layout {
+    private let _view: NSView
+
+    @MainActor
+    public var view: NSView { _view }
+
+    @MainActor
+    public init(_ view: NSView) {
+        self._view = view
+    }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let target = _view
+        return MainActor.assumeIsolated {
+            let fitting = target.fittingSize
+            let width = fitting.width > 0
+                ? fitting.width
+                : (constraints.maxWidth.isFinite ? constraints.maxWidth : constraints.minWidth)
+            let height = fitting.height > 0
+                ? fitting.height
+                : (constraints.maxHeight.isFinite ? constraints.maxHeight : constraints.minHeight)
+            let size = constraints.constrain(CGSize(width: width, height: height))
+            return LayoutResult(
+                frame: CGRect(origin: .zero, size: size),
+                payload: ApplyNSViewPayload { rect in
+                    target.isHidden = false
+                    target.frame = rect
+                }
+            )
+        }
+    }
+}
+
+@available(*, unavailable)
+extension NSViewLeaf: Sendable {}
+
+public extension LayoutBuilder {
+    /// 允许在 @LayoutBuilder 中直接写入存量 NSView（包装为非 Sendable 的 NSViewLeaf，仅主线程可用）
+    @MainActor
+    static func buildExpression(_ view: NSView) -> NSViewLeaf {
+        NSViewLeaf(view)
+    }
+}
+
+public extension Layout {
+    @MainActor
+    func apply(in bounds: CGRect, scale: CGFloat = 2) {
+        let result = layout(in: .exact(width: bounds.width, height: bounds.height))
+        result.visitFrames(origin: bounds.origin, scale: scale) { rect, payload in
+            (payload as? ApplyNSViewPayload)?.run(rect)
+        }
+    }
+}
+
+public extension NSView {
+    /// 在当前 NSView 的 bounds 内直接应用声明式布局（自动读取屏幕 backingScaleFactor）
+    @MainActor
+    func applyLayout<L: Layout>(@LayoutBuilder _ build: () -> L) {
+        let scale = max(1, window?.backingScaleFactor ?? 2)
+        build().apply(in: bounds, scale: scale)
+    }
+
+    /// 便捷链式修饰符：直接对存量 NSView 调用 .size / .padding / .weight，保持非 Sendable 编译期守卫
+    @MainActor
+    func size(width: CGFloat? = nil, height: CGFloat? = nil) -> Sized<NSViewLeaf> {
+        NSViewLeaf(self).size(width: width, height: height)
+    }
+
+    @MainActor
+    func padding(_ inset: CGFloat) -> Padding<NSViewLeaf> {
+        NSViewLeaf(self).padding(inset)
+    }
+
+    @MainActor
+    func padding(_ insets: EdgeInsets) -> Padding<NSViewLeaf> {
+        NSViewLeaf(self).padding(insets)
+    }
+
+    @MainActor
+    func weight(_ value: CGFloat) -> Weight<NSViewLeaf> {
+        NSViewLeaf(self).weight(value)
+    }
+}
+#endif

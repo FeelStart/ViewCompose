@@ -48,6 +48,13 @@ final class DemoHomeViewController: UITableViewController {
             tintColor: .systemOrange,
             makeViewController: { ReactiveDemoViewController() }
         ),
+        DemoEntry(
+            title: "关于页面（极简入门）",
+            subtitle: "单文件声明式静态/轻交互页面示例：品牌卡片、分组信息行与点击反馈",
+            systemImage: "info.circle",
+            tintColor: .systemGray,
+            makeViewController: { AboutViewController() }
+        ),
     ]
 
     init() {

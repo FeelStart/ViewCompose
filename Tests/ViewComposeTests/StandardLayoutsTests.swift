@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import LayoutComposer
+import ViewCompose
 
 private struct TaggedBox: Layout, Sendable {
     let size: CGSize

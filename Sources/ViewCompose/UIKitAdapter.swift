@@ -18,7 +18,7 @@ public func applyLayoutFrame(_ rect: CGRect, to view: UIView) {
 // MARK: - 1. 主线程直连现有 UIView（刻意非 Sendable，防止误传去后台）
 
 struct ApplyViewPayload: Sendable {
-    let run: @MainActor @Sendable (CGRect) -> Void
+    let run: @MainActor @Sendable (CGRect) -> UIView
 }
 
 public struct ViewLeaf: Layout {
@@ -42,6 +42,7 @@ public struct ViewLeaf: Layout {
                 frame: CGRect(origin: .zero, size: size),
                 payload: ApplyViewPayload { rect in
                     applyLayoutFrame(rect, to: target)
+                    return target
                 }
             )
         }
@@ -61,20 +62,37 @@ public extension LayoutBuilder {
 
 public extension Layout {
     @MainActor
-    func apply(in bounds: CGRect, scale: CGFloat = 1) {
+    @discardableResult
+    func apply(in bounds: CGRect, scale: CGFloat = 1) -> [UIView] {
         let result = layout(in: .exact(width: bounds.width, height: bounds.height))
+        var applied: [UIView] = []
         result.visitFrames(origin: bounds.origin, scale: scale) { rect, payload in
-            (payload as? ApplyViewPayload)?.run(rect)
+            if let view = (payload as? ApplyViewPayload)?.run(rect) {
+                applied.append(view)
+            }
         }
+        return applied
     }
 }
 
 public extension UIView {
-    /// 在当前 UIView 的 bounds 内直接应用声明式布局（自动读取屏幕 displayScale）
+    /// 在当前 UIView 的 bounds 内直接应用声明式布局（自动读取屏幕 displayScale，并自动隐藏上轮出现但本轮缺席的视图）
     @MainActor
     func applyLayout<L: Layout>(@LayoutBuilder _ build: () -> L) {
         let scale = max(1, traitCollection.displayScale)
-        build().apply(in: bounds, scale: scale)
+        let current = build().apply(in: bounds, scale: scale)
+        let currentIDs = Set(current.map(ObjectIdentifier.init))
+
+        if let previous = objc_getAssociatedObject(self, &appliedViewsAssociationKey) as? [WeakViewBox] {
+            for box in previous {
+                if let view = box.view, !currentIDs.contains(ObjectIdentifier(view)) {
+                    view.isHidden = true
+                }
+            }
+        }
+
+        let nextBoxes = current.map(WeakViewBox.init)
+        objc_setAssociatedObject(self, &appliedViewsAssociationKey, nextBoxes, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     }
 
     /// 便捷链式修饰符：直接对存量 UIView 调用 .size / .padding / .weight，保持非 Sendable 编译期守卫

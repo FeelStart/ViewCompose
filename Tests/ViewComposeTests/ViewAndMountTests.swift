@@ -1,0 +1,283 @@
+import CoreGraphics
+import Testing
+import ViewCompose
+
+// MARK: - 测试用 Mock 宿主与视图（验证 MountEngine 核心 Diff / Z-Order / ReusePool 正确性）
+
+@MainActor
+private final class MockView {
+    let instanceID: Int
+    var frame: CGRect = .zero
+    var lastValue: String = ""
+    var lastArtifact: (any Sendable)?
+    var updateCount: Int = 0
+
+    init(instanceID: Int) {
+        self.instanceID = instanceID
+    }
+}
+
+@MainActor
+private final class MockHost: MountHost {
+    var subviews: [MockView] = []
+
+    func mountInsert(_ view: AnyObject, at index: Int) {
+        let v = view as! MockView
+        subviews.insert(v, at: min(index, subviews.count))
+    }
+
+    func mountRemove(_ view: AnyObject) {
+        let v = view as! MockView
+        subviews.removeAll { $0 === v }
+    }
+
+    func mountMove(_ view: AnyObject, to index: Int) {
+        let v = view as! MockView
+        subviews.removeAll { $0 === v }
+        subviews.insert(v, at: min(index, subviews.count))
+    }
+
+    func mountApplyFrame(_ frame: CGRect, to view: AnyObject) {
+        let v = view as! MockView
+        v.frame = frame
+    }
+}
+
+@MainActor
+private final class MakeCounter {
+    var count = 0
+    func next() -> MockView {
+        count += 1
+        return MockView(instanceID: count)
+    }
+}
+
+private struct MockBoxView: View, Sendable {
+    let width: CGFloat
+    let height: CGFloat
+    let reuseID: String
+    let value: String
+    let make: @MainActor @Sendable () -> AnyObject
+
+    var body: some View {
+        let value = self.value
+        MountLeaf(
+            measure: FixedSize(width: width, height: height),
+            reuseID: reuseID,
+            make: make,
+            update: { obj, artifact in
+                let v = obj as! MockView
+                v.lastValue = value
+                v.lastArtifact = artifact
+                v.updateCount += 1
+            }
+        )
+    }
+}
+
+// MARK: - 1. 正交性：Background 不覆盖 Text 的 TextLayoutArtifact
+
+@Test func backgroundPreservesChildTextArtifactAndZOrder() {
+    struct Badge: View, Sendable {
+        var body: some View {
+            Text("PRO", fontSize: 12, color: 0xFFFFFF)
+                .padding(EdgeInsets(horizontal: 8, vertical: 4))
+                .background(0xF59E0B, cornerRadius: 6)
+        }
+    }
+
+    let result = Badge().layout(in: .atMost(width: 200))
+    var specs: [(CGRect, MountSpec)] = []
+    result.visitFrames(scale: 2) { rect, payload in
+        if let spec = payload as? MountSpec {
+            specs.append((rect, spec))
+        }
+    }
+
+    #expect(specs.count == 2)
+    // 背景在前（底层 Z-Order），文本在后（顶层 Z-Order）
+    #expect(specs[0].1.reuseID == "ViewCompose.StyledBox")
+    #expect(specs[1].1.reuseID == "ViewCompose.Text")
+    #expect(specs[1].1.artifact is TextLayoutArtifact)
+    #expect(specs[0].0.width > specs[1].0.width)
+    #expect(specs[0].0.height > specs[1].0.height)
+}
+
+// MARK: - 2. 透明包装穿透：.weight().background() 与 .background().weight() 等价
+
+@Test func weightPenetratesBackgroundWrapper() {
+    struct OrderA: View, Sendable {
+        var body: some View {
+            HStack(spacing: 10) {
+                ColorView(0x111111).size(width: 40, height: 20)
+                ColorView(0x222222).size(height: 20).weight(1).background(0xEEEEEE)
+            }
+        }
+    }
+
+    struct OrderB: View, Sendable {
+        var body: some View {
+            HStack(spacing: 10) {
+                ColorView(0x111111).size(width: 40, height: 20)
+                ColorView(0x222222).size(height: 20).background(0xEEEEEE).weight(1)
+            }
+        }
+    }
+
+    let rA = OrderA().layout(in: .exact(width: 200, height: 20))
+    let rB = OrderB().layout(in: .exact(width: 200, height: 20))
+
+    #expect(rA.children.count == 2)
+    #expect(rB.children.count == 2)
+    #expect(rA.children[1].frame == CGRect(x: 50, y: 0, width: 150, height: 20))
+    #expect(rB.children[1].frame == CGRect(x: 50, y: 0, width: 150, height: 20))
+}
+
+// MARK: - 3. 结构化身份：if/else 分支隔离 & .viewID 跨重排保持实例
+
+@Test @MainActor func eitherBranchIsolatesViewIDAndRecyclesThroughPool() {
+    let counter = MakeCounter()
+    let pool = ViewReusePool()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    func makeView(flag: Bool) -> some View {
+        VStack {
+            if flag {
+                MockBoxView(width: 60, height: 20, reuseID: "box", value: "A", make: make)
+            } else {
+                MockBoxView(width: 80, height: 20, reuseID: "box", value: "B", make: make)
+            }
+        }
+    }
+
+    let r1 = makeView(flag: true).layout(in: .atMost(width: 200))
+    engine.mount(r1, in: host, reusePool: pool)
+    #expect(host.subviews.count == 1)
+    #expect(counter.count == 1)
+    #expect(host.subviews[0].lastValue == "A")
+
+    // 切换分支：ViewID 不同，旧分支先入池、新分支立即从复用池弹出（零新建）
+    let r2 = makeView(flag: false).layout(in: .atMost(width: 200))
+    engine.mount(r2, in: host, reusePool: pool)
+    #expect(host.subviews.count == 1)
+    #expect(counter.count == 1)
+    #expect(host.subviews[0].lastValue == "B")
+    #expect(host.subviews[0].frame.width == 80)
+    #expect(pool.totalCount == 0)
+}
+
+@Test @MainActor func explicitViewIDPreservesMountedInstanceAcrossReordering() {
+    let counter = MakeCounter()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    func makeList(_ items: [String]) -> some View {
+        VStack(spacing: 4) {
+            for item in items {
+                MockBoxView(width: 100, height: 20, reuseID: "row", value: item, make: make)
+                    .viewID(item)
+            }
+        }
+    }
+
+    engine.mount(makeList(["first", "second"]).layout(in: .atMost(width: 200)), in: host)
+    #expect(host.subviews.count == 2)
+    let firstInstance = host.subviews[0]
+    let secondInstance = host.subviews[1]
+    #expect(firstInstance.lastValue == "first")
+    #expect(secondInstance.lastValue == "second")
+
+    // 反转顺序后，两个实例保持各自身份并交换 Z-Order 与 frame
+    engine.mount(makeList(["second", "first"]).layout(in: .atMost(width: 200)), in: host)
+    #expect(counter.count == 2)
+    #expect(host.subviews[0] === secondInstance)
+    #expect(host.subviews[1] === firstInstance)
+    #expect(secondInstance.frame.minY == 0)
+    #expect(firstInstance.frame.minY == 24)
+}
+
+// MARK: - 4. 跨 Cell 共享 ViewReusePool 复用验证
+
+@Test @MainActor func sharedReusePoolReusesViewsAcrossDifferentHosts() {
+    let counter = MakeCounter()
+    let sharedPool = ViewReusePool()
+    let hostA = MockHost()
+    let hostB = MockHost()
+    let engineA = MountEngine()
+    let engineB = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    let card = HStack(spacing: 8) {
+        MockBoxView(width: 40, height: 40, reuseID: "cell-box", value: "1", make: make)
+        MockBoxView(width: 60, height: 40, reuseID: "cell-box", value: "2", make: make)
+    }
+    let result = card.layout(in: .atMost(width: 200))
+
+    engineA.mount(result, in: hostA, reusePool: sharedPool)
+    #expect(counter.count == 2)
+    #expect(hostA.subviews.count == 2)
+
+    // Cell A 滚出屏幕卸载回共享池
+    engineA.unmountAll(from: hostA, reusePool: sharedPool)
+    #expect(hostA.subviews.isEmpty)
+    #expect(sharedPool.count(for: "cell-box") == 2)
+
+    // Cell B 滚入屏幕直接从共享池复用，零新建
+    engineB.mount(result, in: hostB, reusePool: sharedPool)
+    #expect(counter.count == 2)
+    #expect(hostB.subviews.count == 2)
+    #expect(sharedPool.totalCount == 0)
+}
+
+// MARK: - 5. 后台并发求解 Sendable View 并挂载到真实 LayoutMountView
+
+@Test @MainActor func sendableViewComputesInBackgroundAndMountsOnMainActor() async {
+    struct FeedCard: View, Sendable {
+        let title: String
+        let showVIP: Bool
+
+        var body: some View {
+            HStack(spacing: 12, alignment: .center) {
+                ColorView(0x2563EB, cornerRadius: 20)
+                    .size(width: 40, height: 40)
+                VStack(spacing: 4) {
+                    HStack(spacing: 6, alignment: .center) {
+                        Text(title, fontSize: 15, maxLines: 1)
+                        if showVIP {
+                            Text("PRO", fontSize: 10, color: 0xFFFFFF)
+                                .padding(EdgeInsets(horizontal: 6, vertical: 2))
+                                .background(0xF59E0B, cornerRadius: 4)
+                        }
+                    }
+                }
+                .weight(1)
+            }
+            .padding(12)
+            .background(0xFFFFFF, cornerRadius: 12, border: 0xE2E8F0)
+        }
+    }
+
+    let scheduler = AsyncLayoutScheduler()
+    let card = FeedCard(title: "Swift 6 View", showVIP: true)
+    let result = await scheduler.layout(card, in: .fixed(width: 320))
+
+    #expect(result != nil)
+    guard let result else { return }
+
+    let mountView = LayoutMountView(frame: CGRect(x: 0, y: 0, width: 320, height: result.frame.height))
+    let pool = ViewReusePool()
+    mountView.render(result, reusePool: pool)
+
+    // 外层卡片背景 + 头像 ColorView + 标题 Text + VIP 背景 + VIP Text = 5 个真实挂载视图
+    #expect(mountView.mountedCount == 5)
+
+    // 隐藏 VIP 后重新求解并挂载：VIP 的 2 个子视图自动回收进复用池
+    let resultNoVIP = await scheduler.layout(FeedCard(title: "Swift 6 View", showVIP: false), in: .fixed(width: 320))
+    #expect(resultNoVIP != nil)
+    mountView.render(resultNoVIP!, reusePool: pool)
+    #expect(mountView.mountedCount == 3)
+    #expect(pool.totalCount == 2)
+}

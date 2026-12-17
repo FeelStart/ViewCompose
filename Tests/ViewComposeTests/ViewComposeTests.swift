@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import LayoutComposer
+import ViewCompose
 
 @Test func visitFramesResolvesAbsoluteCoordinatesAndPayload() {
     let leafA = LayoutResult(frame: CGRect(x: 10, y: 20, width: 30, height: 40), payload: "A")

@@ -2,21 +2,25 @@
 import PackageDescription
 
 let package = Package(
-    name: "LayoutComposer",
+    name: "ViewCompose",
     platforms: [
         .iOS(.v17),
         .macOS(.v14),
     ],
     products: [
         .library(name: "LayoutCore", targets: ["LayoutCore"]),
-        .library(name: "LayoutComposer", targets: ["LayoutComposer"]),
-        .executable(name: "LayoutComposerDemo", targets: ["LayoutComposerDemo"]),
+        .library(name: "ViewCompose", targets: ["ViewCompose"]),
+        .executable(name: "ViewComposeDemoMacOS", targets: ["ViewComposeDemoMacOS"]),
     ],
     targets: [
         .target(name: "LayoutCore"),
-        .target(name: "LayoutComposer", dependencies: ["LayoutCore"]),
-        .executableTarget(name: "LayoutComposerDemo", dependencies: ["LayoutComposer"]),
+        .target(name: "ViewCompose", dependencies: ["LayoutCore"]),
+        .executableTarget(
+            name: "ViewComposeDemoMacOS",
+            dependencies: ["ViewCompose"],
+            path: "Examples/macOSDemo/Sources"
+        ),
         .testTarget(name: "LayoutCoreTests", dependencies: ["LayoutCore"]),
-        .testTarget(name: "LayoutComposerTests", dependencies: ["LayoutComposer"]),
+        .testTarget(name: "ViewComposeTests", dependencies: ["ViewCompose"]),
     ]
 )

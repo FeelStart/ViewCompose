@@ -1,7 +1,7 @@
 import CoreGraphics
 import Observation
 import Testing
-import LayoutComposer
+import ViewCompose
 
 private struct DemoBox: Layout, Sendable {
     let w: CGFloat

@@ -179,7 +179,7 @@ public final class ReactiveLayoutHostView: UIView {
         driver = ReactiveLayoutDriver(constraints: initialConstraints, build: build) { [weak self] result in
             guard let self else { return }
             result.visitFrames(origin: self.bounds.origin, scale: max(1, self.traitCollection.displayScale)) { rect, payload in
-                (payload as? ApplyViewPayload)?.run(rect)
+                _ = (payload as? ApplyViewPayload)?.run(rect)
             }
         }
     }

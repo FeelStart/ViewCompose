@@ -1,12 +1,11 @@
-#if canImport(AppKit)
-import AppKit
 import CoreGraphics
-import LayoutComposer
+import ViewCompose
+import UIKit
 
 // MARK: - Demo 可视化载荷（通过 LayoutResult.payload 跨线程传递）
 
 enum DemoPayload: Sendable {
-    case box(title: String?, fill: UInt32, border: UInt32?, cornerRadius: CGFloat, textColor: UInt32)
+    case box(title: String?, fill: UInt32, border: UInt32?, cornerRadius: CGFloat, textColor: UInt32, shadow: Bool)
     case text(artifact: TextLayoutArtifact, color: UInt32)
 }
 
@@ -44,7 +43,14 @@ struct DemoBox: Layout, Sendable {
         )
         return LayoutResult(
             frame: CGRect(origin: .zero, size: constraints.constrain(desired)),
-            payload: DemoPayload.box(title: title, fill: fill, border: border, cornerRadius: cornerRadius, textColor: textColor)
+            payload: DemoPayload.box(
+                title: title,
+                fill: fill,
+                border: border,
+                cornerRadius: cornerRadius,
+                textColor: textColor,
+                shadow: false
+            )
         )
     }
 }
@@ -53,17 +59,20 @@ struct DemoCard<Child: Layout>: Layout {
     var fill: UInt32
     var border: UInt32?
     var cornerRadius: CGFloat
+    var shadow: Bool
     var child: Child
 
     init(
         fill: UInt32 = 0xFFFFFF,
         border: UInt32? = 0xE2E8F0,
         cornerRadius: CGFloat = 12,
+        shadow: Bool = true,
         @LayoutBuilder child: () -> Child
     ) {
         self.fill = fill
         self.border = border
         self.cornerRadius = cornerRadius
+        self.shadow = shadow
         self.child = child()
     }
 
@@ -73,7 +82,14 @@ struct DemoCard<Child: Layout>: Layout {
         return LayoutResult(
             frame: CGRect(origin: .zero, size: r.frame.size),
             children: [r],
-            payload: DemoPayload.box(title: nil, fill: fill, border: border, cornerRadius: cornerRadius, textColor: 0x0F172A)
+            payload: DemoPayload.box(
+                title: nil,
+                fill: fill,
+                border: border,
+                cornerRadius: cornerRadius,
+                textColor: 0x0F172A,
+                shadow: shadow
+            )
         )
     }
 }
@@ -104,38 +120,44 @@ struct DemoText: Layout, Sendable {
     }
 }
 
-// MARK: - AppKit 渲染画布（基于 LayoutResult.visitFrames + TextLayoutArtifact.draw）
+// MARK: - UIKit 渲染画布（基于 LayoutResult.visitFrames + TextLayoutArtifact.draw）
 
-@MainActor
-final class DemoCanvasView: NSView {
-    var layoutResult: LayoutResult = LayoutResult() { didSet { needsDisplay = true } }
-    var drawOrigin: CGPoint = .zero { didSet { needsDisplay = true } }
-    var showWireframe: Bool = false { didSet { needsDisplay = true } }
+final class IOSCanvasView: UIView {
+    var layoutResult: LayoutResult = LayoutResult() { didSet { setNeedsDisplay() } }
+    var drawOrigin: CGPoint = .zero { didSet { setNeedsDisplay() } }
+    var showWireframe: Bool = false { didSet { setNeedsDisplay() } }
 
-    override var isFlipped: Bool { true }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let scale = window?.backingScaleFactor ?? 2
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        layoutResult.visitFrames(origin: drawOrigin, scale: scale) { rect, payload in
-            guard rect.intersects(dirtyRect) || showWireframe else { return }
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        let scale = max(1, traitCollection.displayScale)
+
+        layoutResult.visitFrames(origin: drawOrigin, scale: scale) { frame, payload in
+            guard frame.intersects(rect) || showWireframe else { return }
 
             if let demo = payload as? DemoPayload {
                 switch demo {
-                case .box(let title, let fill, let border, let radius, let textColor):
-                    drawBox(rect: rect, title: title, fill: fill, border: border, radius: radius, textColor: textColor, in: ctx)
+                case .box(let title, let fill, let border, let radius, let textColor, let shadow):
+                    drawBox(rect: frame, title: title, fill: fill, border: border, radius: radius, textColor: textColor, shadow: shadow, in: ctx)
                 case .text(let artifact, let color):
-                    artifact.draw(in: rect, context: ctx, color: nsColor(color).cgColor)
+                    artifact.draw(in: frame, context: ctx, flipped: true, color: uiColor(color).cgColor)
                 }
             }
 
-            if showWireframe, rect.width > 0, rect.height > 0 {
+            if showWireframe, frame.width > 0, frame.height > 0 {
                 ctx.saveGState()
-                ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.45).cgColor)
+                ctx.setStrokeColor(UIColor.systemRed.withAlphaComponent(0.45).cgColor)
                 ctx.setLineWidth(1)
                 ctx.setLineDash(phase: 0, lengths: [3, 2])
-                ctx.stroke(rect.insetBy(dx: 0.5, dy: 0.5))
+                ctx.stroke(frame.insetBy(dx: 0.5, dy: 0.5))
                 ctx.restoreGState()
             }
         }
@@ -148,6 +170,7 @@ final class DemoCanvasView: NSView {
         border: UInt32?,
         radius: CGFloat,
         textColor: UInt32,
+        shadow: Bool,
         in ctx: CGContext
     ) {
         let path = CGPath(
@@ -157,21 +180,25 @@ final class DemoCanvasView: NSView {
             transform: nil
         )
         ctx.saveGState()
+        if shadow {
+            ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 10, color: uiColor(0x0F172A, alpha: 0.08).cgColor)
+        }
         ctx.addPath(path)
-        ctx.setFillColor(nsColor(fill).cgColor)
+        ctx.setFillColor(uiColor(fill).cgColor)
         ctx.fillPath()
-
+        if shadow {
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        }
         if let border {
             ctx.addPath(path)
-            ctx.setStrokeColor(nsColor(border).cgColor)
+            ctx.setStrokeColor(uiColor(border).cgColor)
             ctx.setLineWidth(1)
             ctx.strokePath()
         }
-
         if let title, !title.isEmpty {
             let str = NSAttributedString(string: title, attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
-                .foregroundColor: nsColor(textColor),
+                .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: uiColor(textColor),
             ])
             let sz = str.size()
             str.draw(at: CGPoint(
@@ -183,12 +210,11 @@ final class DemoCanvasView: NSView {
     }
 }
 
-func nsColor(_ hex: UInt32, alpha: CGFloat = 1) -> NSColor {
-    NSColor(
-        srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+func uiColor(_ hex: UInt32, alpha: CGFloat = 1) -> UIColor {
+    UIColor(
+        red: CGFloat((hex >> 16) & 0xFF) / 255,
         green: CGFloat((hex >> 8) & 0xFF) / 255,
         blue: CGFloat(hex & 0xFF) / 255,
         alpha: alpha
     )
 }
-#endif

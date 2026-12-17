@@ -1,4 +1,4 @@
-# LayoutComposer — 极简 Layout 核心设计
+# ViewCompose — 极简 Layout 核心设计
 
 > 面向 Swift 6（严格并发）的极简通用布局内核：**3 个核心声明、1 个协议、1 个方法、~25 行核心代码**。
 

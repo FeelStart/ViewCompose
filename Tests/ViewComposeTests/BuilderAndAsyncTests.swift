@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import LayoutComposer
+import ViewCompose
 
 private struct Box: Layout, Sendable {
     let w: CGFloat
@@ -85,7 +85,7 @@ private struct Box: Layout, Sendable {
 
 @Test func textLayoutWrapsAndRespectsMaxLinesAndCaches() async {
     let cache = TextLayoutCache(capacity: 16)
-    let longText = "LayoutComposer is a minimalist Swift 6 layout engine with CoreText background measurement support."
+    let longText = "ViewCompose is a minimalist Swift 6 layout engine with CoreText background measurement support."
 
     let unlimited = TextLayout(longText, fontSize: 15, maxLines: 0, cache: cache)
     let twoLines = TextLayout(longText, fontSize: 15, maxLines: 2, cache: cache)

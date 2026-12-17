@@ -77,16 +77,18 @@ protocol _WeightProviding {
     var _layoutWeight: CGFloat { get }
 }
 
-public struct Weight<Child: Layout>: Layout, _WeightProviding {
+public struct Weight<Child> {
     public var value: CGFloat
     public var child: Child
-
-    var _layoutWeight: CGFloat { max(0, value) }
 
     public init(_ value: CGFloat, child: Child) {
         self.value = value
         self.child = child
     }
+}
+
+extension Weight: Layout, _WeightProviding where Child: Layout {
+    var _layoutWeight: CGFloat { max(0, value) }
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         child.layout(in: constraints)
@@ -130,7 +132,7 @@ public struct FixedSize: Layout, Sendable {
     }
 }
 
-public struct Sized<Child: Layout>: Layout {
+public struct Sized<Child> {
     public var width: CGFloat?
     public var height: CGFloat?
     public var child: Child
@@ -140,7 +142,9 @@ public struct Sized<Child: Layout>: Layout {
         self.height = height
         self.child = child
     }
+}
 
+extension Sized: Layout where Child: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let clampedW = width.map { min(max($0, constraints.minWidth), constraints.maxWidth) }
@@ -186,7 +190,7 @@ public struct EdgeInsets: Hashable, Sendable {
     }
 }
 
-public struct Padding<Child: Layout>: Layout {
+public struct Padding<Child> {
     public var insets: EdgeInsets
     public var child: Child
 
@@ -199,7 +203,9 @@ public struct Padding<Child: Layout>: Layout {
         self.insets = EdgeInsets(all: inset)
         self.child = child
     }
+}
 
+extension Padding: Layout where Child: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let h = insets.leading + insets.trailing
@@ -219,14 +225,22 @@ public struct Padding<Child: Layout>: Layout {
 
 extension Padding: Sendable where Child: Sendable {}
 
-// MARK: - HStack（单遍测量 + Weight + @LayoutBuilder）
+// MARK: - HStack（单遍测量 + Weight + @LayoutBuilder / @ViewBuilder）
 
-public struct HStack<Content: Layout>: Layout {
+public struct HStack<Content> {
     public var spacing: CGFloat
     public var alignment: VerticalAlignment
     public var content: Content
 
-    public init(
+    init(spacing: CGFloat, alignment: VerticalAlignment, rawContent: Content) {
+        self.spacing = spacing
+        self.alignment = alignment
+        self.content = rawContent
+    }
+}
+
+public extension HStack where Content: Layout {
+    init(
         spacing: CGFloat = 0,
         alignment: VerticalAlignment = .center,
         @LayoutBuilder content: () -> Content
@@ -236,7 +250,7 @@ public struct HStack<Content: Layout>: Layout {
         self.content = content()
     }
 
-    public init<each Child: Layout>(
+    init<each Child: Layout>(
         spacing: CGFloat = 0,
         alignment: VerticalAlignment = .center,
         _ children: repeat each Child
@@ -245,7 +259,9 @@ public struct HStack<Content: Layout>: Layout {
         self.alignment = alignment
         self.content = TupleLayout(repeat each children)
     }
+}
 
+extension HStack: Layout where Content: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let items = _collectLayoutChildren(content)
@@ -256,9 +272,7 @@ public struct HStack<Content: Layout>: Layout {
 
         var totalWeight: CGFloat = 0
         for child in items {
-            if let weighted = child as? any _WeightProviding {
-                totalWeight += weighted._layoutWeight
-            }
+            totalWeight += _resolveLayoutWeight(child)
         }
 
         let totalSpacing = spacing * CGFloat(count - 1)
@@ -269,7 +283,7 @@ public struct HStack<Content: Layout>: Layout {
         // 1. 先测量非权重子节点（每个子节点仅测一次）
         for index in items.indices {
             if Task.isCancelled { return LayoutResult() }
-            let weight = (items[index] as? any _WeightProviding)?._layoutWeight ?? 0
+            let weight = _resolveLayoutWeight(items[index])
             if weight == 0 {
                 let remainW = constraints.maxWidth.isFinite
                     ? max(0, constraints.maxWidth - totalSpacing - fixedWidth)
@@ -289,7 +303,7 @@ public struct HStack<Content: Layout>: Layout {
                 : nil
             for index in items.indices {
                 if Task.isCancelled { return LayoutResult() }
-                let weight = (items[index] as? any _WeightProviding)?._layoutWeight ?? 0
+                let weight = _resolveLayoutWeight(items[index])
                 if weight > 0 {
                     let childConstraints: SizeConstraints
                     if let distributable {
@@ -325,14 +339,22 @@ public struct HStack<Content: Layout>: Layout {
 
 extension HStack: Sendable where Content: Sendable {}
 
-// MARK: - VStack（单遍测量 + Weight + @LayoutBuilder）
+// MARK: - VStack（单遍测量 + Weight + @LayoutBuilder / @ViewBuilder）
 
-public struct VStack<Content: Layout>: Layout {
+public struct VStack<Content> {
     public var spacing: CGFloat
     public var alignment: HorizontalAlignment
     public var content: Content
 
-    public init(
+    init(spacing: CGFloat, alignment: HorizontalAlignment, rawContent: Content) {
+        self.spacing = spacing
+        self.alignment = alignment
+        self.content = rawContent
+    }
+}
+
+public extension VStack where Content: Layout {
+    init(
         spacing: CGFloat = 0,
         alignment: HorizontalAlignment = .leading,
         @LayoutBuilder content: () -> Content
@@ -342,7 +364,7 @@ public struct VStack<Content: Layout>: Layout {
         self.content = content()
     }
 
-    public init<each Child: Layout>(
+    init<each Child: Layout>(
         spacing: CGFloat = 0,
         alignment: HorizontalAlignment = .leading,
         _ children: repeat each Child
@@ -351,7 +373,9 @@ public struct VStack<Content: Layout>: Layout {
         self.alignment = alignment
         self.content = TupleLayout(repeat each children)
     }
+}
 
+extension VStack: Layout where Content: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let items = _collectLayoutChildren(content)
@@ -362,9 +386,7 @@ public struct VStack<Content: Layout>: Layout {
 
         var totalWeight: CGFloat = 0
         for child in items {
-            if let weighted = child as? any _WeightProviding {
-                totalWeight += weighted._layoutWeight
-            }
+            totalWeight += _resolveLayoutWeight(child)
         }
 
         let totalSpacing = spacing * CGFloat(count - 1)
@@ -374,7 +396,7 @@ public struct VStack<Content: Layout>: Layout {
 
         for index in items.indices {
             if Task.isCancelled { return LayoutResult() }
-            let weight = (items[index] as? any _WeightProviding)?._layoutWeight ?? 0
+            let weight = _resolveLayoutWeight(items[index])
             if weight == 0 {
                 let remainH = constraints.maxHeight.isFinite
                     ? max(0, constraints.maxHeight - totalSpacing - fixedHeight)
@@ -393,7 +415,7 @@ public struct VStack<Content: Layout>: Layout {
                 : nil
             for index in items.indices {
                 if Task.isCancelled { return LayoutResult() }
-                let weight = (items[index] as? any _WeightProviding)?._layoutWeight ?? 0
+                let weight = _resolveLayoutWeight(items[index])
                 if weight > 0 {
                     let childConstraints: SizeConstraints
                     if let distributable {
@@ -429,24 +451,33 @@ public struct VStack<Content: Layout>: Layout {
 
 extension VStack: Sendable where Content: Sendable {}
 
-// MARK: - ZStack（@LayoutBuilder）
+// MARK: - ZStack（@LayoutBuilder / @ViewBuilder）
 
-public struct ZStack<Content: Layout>: Layout {
+public struct ZStack<Content> {
     public var alignment: Alignment
     public var content: Content
 
-    public init(alignment: Alignment = .center, @LayoutBuilder content: () -> Content) {
+    init(alignment: Alignment, rawContent: Content) {
+        self.alignment = alignment
+        self.content = rawContent
+    }
+}
+
+public extension ZStack where Content: Layout {
+    init(alignment: Alignment = .center, @LayoutBuilder content: () -> Content) {
         self.alignment = alignment
         self.content = content()
     }
 
-    public init<each Child: Layout>(alignment: Alignment = .center, _ children: repeat each Child)
+    init<each Child: Layout>(alignment: Alignment = .center, _ children: repeat each Child)
         where Content == TupleLayout<repeat each Child>
     {
         self.alignment = alignment
         self.content = TupleLayout(repeat each children)
     }
+}
 
+extension ZStack: Layout where Content: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let childConstraints = SizeConstraints(

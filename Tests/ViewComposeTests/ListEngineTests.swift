@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-import LayoutComposer
+import ViewCompose
 
 // MARK: - 1. HeightIndex B-Tree 单元测试
 

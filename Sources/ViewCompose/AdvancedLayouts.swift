@@ -9,13 +9,27 @@ private struct FlowRow {
     var height: CGFloat = 0
 }
 
-public struct FlowLayout<Content: Layout>: Layout {
+public struct FlowLayout<Content> {
     public var horizontalSpacing: CGFloat
     public var verticalSpacing: CGFloat
     public var rowAlignment: VerticalAlignment
     public var content: Content
 
-    public init(
+    init(
+        horizontalSpacing: CGFloat,
+        verticalSpacing: CGFloat,
+        rowAlignment: VerticalAlignment,
+        rawContent: Content
+    ) {
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+        self.rowAlignment = rowAlignment
+        self.content = rawContent
+    }
+}
+
+public extension FlowLayout where Content: Layout {
+    init(
         horizontalSpacing: CGFloat = 0,
         verticalSpacing: CGFloat = 0,
         rowAlignment: VerticalAlignment = .top,
@@ -27,7 +41,7 @@ public struct FlowLayout<Content: Layout>: Layout {
         self.content = content()
     }
 
-    public init<each Child: Layout>(
+    init<each Child: Layout>(
         horizontalSpacing: CGFloat = 0,
         verticalSpacing: CGFloat = 0,
         rowAlignment: VerticalAlignment = .top,
@@ -38,6 +52,9 @@ public struct FlowLayout<Content: Layout>: Layout {
         self.rowAlignment = rowAlignment
         self.content = TupleLayout(repeat each children)
     }
+}
+
+extension FlowLayout: Layout where Content: Layout {
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
@@ -105,13 +122,27 @@ extension FlowLayout: Sendable where Content: Sendable {}
 
 // MARK: - WaterfallLayout（多列瀑布流布局）
 
-public struct WaterfallLayout<Content: Layout>: Layout {
+public struct WaterfallLayout<Content> {
     public var columns: Int
     public var columnSpacing: CGFloat
     public var rowSpacing: CGFloat
     public var content: Content
 
-    public init(
+    init(
+        columns: Int,
+        columnSpacing: CGFloat,
+        rowSpacing: CGFloat,
+        rawContent: Content
+    ) {
+        self.columns = max(1, columns)
+        self.columnSpacing = columnSpacing
+        self.rowSpacing = rowSpacing
+        self.content = rawContent
+    }
+}
+
+public extension WaterfallLayout where Content: Layout {
+    init(
         columns: Int = 2,
         columnSpacing: CGFloat = 0,
         rowSpacing: CGFloat = 0,
@@ -123,7 +154,7 @@ public struct WaterfallLayout<Content: Layout>: Layout {
         self.content = content()
     }
 
-    public init<each Child: Layout>(
+    init<each Child: Layout>(
         columns: Int = 2,
         columnSpacing: CGFloat = 0,
         rowSpacing: CGFloat = 0,
@@ -134,6 +165,9 @@ public struct WaterfallLayout<Content: Layout>: Layout {
         self.rowSpacing = rowSpacing
         self.content = TupleLayout(repeat each children)
     }
+}
+
+extension WaterfallLayout: Layout where Content: Layout {
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }

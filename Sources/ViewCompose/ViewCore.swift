@@ -1,0 +1,199 @@
+import CoreGraphics
+import LayoutCore
+
+// MARK: - 1. 稳定身份（ViewID）
+
+/// 视图树节点的稳定身份：按结构路径确定性派生，或通过 `.id(_:)` 显式覆盖。
+public struct ViewID: Hashable, Sendable {
+    public var rawValue: UInt64
+
+    public static let root = ViewID(0x9E37_79B9_7F4A_7C15)
+
+    public init(_ rawValue: UInt64 = 0) {
+        self.rawValue = rawValue
+    }
+
+    /// 按子节点下标确定性派生新身份（不依赖进程随机种子，跨运行稳定）
+    public func child(_ index: Int) -> ViewID {
+        ViewID(Self.mix(rawValue, UInt64(bitPattern: Int64(index)) ^ 0xA076_1D64_78BD_642F))
+    }
+
+    /// 按分支标签确定性派生新身份（用于 if / else 条件切换时隔离分支身份）
+    public func branch(_ tag: UInt64) -> ViewID {
+        ViewID(Self.mix(rawValue, tag ^ 0xE703_7ED1_A0B4_28DB))
+    }
+
+    /// 按显式业务键派生稳定身份（用于动态列表 / 重排场景）
+    public func keyed<K: Hashable>(_ key: K) -> ViewID {
+        var hasher = Hasher()
+        hasher.combine(rawValue)
+        hasher.combine(ObjectIdentifier(K.self))
+        hasher.combine(key)
+        return ViewID(UInt64(bitPattern: Int64(hasher.finalize())))
+    }
+
+    private static func mix(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        var x = a ^ (b &+ 0x9E37_79B9_7F4A_7C15 &+ (a << 6) &+ (a >> 2))
+        x = (x ^ (x >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        x = (x ^ (x >> 27)) &* 0x94D0_49BB_1331_11EB
+        return x ^ (x >> 31)
+    }
+}
+
+// MARK: - 2. 渲染与复用蓝图（MountSpec）
+
+/// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。
+public struct MountSpec: Sendable {
+    public var id: ViewID
+    public var reuseID: String
+    /// 主线程创建原生视图（由 `ViewReusePool` 按 `reuseID` 缓存复用）
+    public var make: @MainActor @Sendable () -> AnyObject
+    /// 主线程幂等更新视图属性，同时接收几何阶段产出的 `artifact`（如 `TextLayoutArtifact`）
+    public var update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+    /// 几何阶段产出的不可变附带产物（透传给 `update`，避免被外层包装覆盖）
+    public var artifact: (any Sendable)?
+
+    public init(
+        id: ViewID,
+        reuseID: String,
+        make: @escaping @MainActor @Sendable () -> AnyObject,
+        update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
+        artifact: (any Sendable)? = nil
+    ) {
+        self.id = id
+        self.reuseID = reuseID
+        self.make = make
+        self.update = update
+        self.artifact = artifact
+    }
+}
+
+// MARK: - 3. 唯一对外视图协议（与 Layout 正交，不继承 Layout）
+
+public protocol View {
+    associatedtype Body: View = Never
+    @ViewBuilder var body: Body { get }
+}
+
+public extension View where Body == Never {
+    var body: Never {
+        fatalError("\(Self.self) is a primitive View and has no body")
+    }
+}
+
+extension Never: View {
+    public var body: Never {
+        fatalError("Never has no body")
+    }
+}
+
+// MARK: - 4. 内部 View -> Layout 降级桥接（对业务透明，零修改 LayoutCore）
+
+protocol _ViewLowering {
+    func _makeLayout(id: ViewID) -> any Layout
+}
+
+protocol _ViewChildrenProvider {
+    func _collectViewLayouts(id: ViewID, into buffer: inout [any Layout])
+}
+
+/// 标记节点已通过 `.viewID(_:)` 提供显式身份，容器派发子 ID 时跳过按位置下标混入。
+protocol _ExplicitViewID {}
+
+/// 允许元数据/样式包装器透明透传权重，避免修饰器顺序导致 `.weight()` 失效
+protocol _TransparentLayoutWrapper {
+    var _wrappedLayout: any Layout { get }
+}
+
+func _resolveLayoutWeight(_ layout: any Layout) -> CGFloat {
+    if let weighted = layout as? any _WeightProviding {
+        return weighted._layoutWeight
+    }
+    if let wrapper = layout as? any _TransparentLayoutWrapper {
+        return _resolveLayoutWeight(wrapper._wrappedLayout)
+    }
+    return 0
+}
+
+func _lowerView<V: View>(_ view: V, id: ViewID) -> any Layout {
+    if let primitive = view as? any _ViewLowering {
+        return primitive._makeLayout(id: id)
+    }
+    return _lowerView(view.body, id: id)
+}
+
+func _lowerViewChildren<V: View>(_ content: V, id: ViewID) -> [any Layout] {
+    var buffer: [any Layout] = []
+    if let provider = content as? any _ViewChildrenProvider {
+        provider._collectViewLayouts(id: id, into: &buffer)
+    } else {
+        buffer.append(_lowerView(content, id: id.child(0)))
+    }
+    return buffer
+}
+
+/// 类型擦除盒：让降级后的 `[any Layout]` 直接复用所有标准/高级 `Layout` 容器算法
+struct _AnyLayoutBox: Layout, _TransparentLayoutWrapper {
+    let base: any Layout
+
+    var _wrappedLayout: any Layout { base }
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        base.layout(in: constraints)
+    }
+}
+
+struct _AnyLayoutChildren: Layout, _LayoutChildrenProvider {
+    let children: [any Layout]
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        var items: [LayoutResult] = []
+        var maxW: CGFloat = 0
+        var maxH: CGFloat = 0
+        for child in children {
+            let r = child.layout(in: constraints)
+            maxW = max(maxW, r.frame.width)
+            maxH = max(maxH, r.frame.height)
+            items.append(r)
+        }
+        return LayoutResult(
+            frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: maxW, height: maxH))),
+            children: items
+        )
+    }
+
+    func _collectChildren(into buffer: inout [any Layout]) {
+        buffer.append(contentsOf: children)
+    }
+}
+
+// MARK: - 5. View 几何求解入口（同步 & 后台 Sendable 均适用）
+
+public extension View {
+    /// 将声明式 `View` 降级为纯几何 `Layout` 并在指定约束下求解。
+    /// 当 `Self: Sendable` 时可安全在后台线程（如 `Task.detached`）调用。
+    func layout(in constraints: SizeConstraints, rootID: ViewID = .root) -> LayoutResult {
+        if Task.isCancelled { return LayoutResult() }
+        return _lowerView(self, id: rootID).layout(in: constraints)
+    }
+}
+
+private struct LoweredViewRoot<V: View & Sendable>: Layout, Sendable {
+    let view: V
+    let rootID: ViewID
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        view.layout(in: constraints, rootID: rootID)
+    }
+}
+
+public extension AsyncLayoutScheduler {
+    /// 提交最新 `View` 快照到后台 Single-Flight 求解（仅接受 `View & Sendable`）。
+    func layout<V: View & Sendable>(
+        _ root: V,
+        in constraints: SizeConstraints,
+        rootID: ViewID = .root,
+        priority: TaskPriority = .userInitiated
+    ) async -> LayoutResult? {
+        await layout(LoweredViewRoot(view: root, rootID: rootID), in: constraints, priority: priority)
+    }
+}

@@ -3,7 +3,7 @@ import LayoutCore
 
 // MARK: - 1. 稳定身份（ViewID）
 
-/// 视图树节点的稳定身份：按结构路径确定性派生，或通过 `.id(_:)` 显式覆盖。
+/// 视图树节点的稳定身份：按结构路径确定性派生，或通过 `.viewID(_:)` 显式覆盖。
 public struct ViewID: Hashable, Sendable {
     public var rawValue: UInt64
 

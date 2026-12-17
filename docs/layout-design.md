@@ -12,7 +12,7 @@ SizeConstraints（父给区间） ──> Layout.layout(in:) ──> LayoutResul
 
 把能外置的全部砍出 Core，只保留不可再约简的数学核：
 - **不自造几何类型**：直接使用 `CoreGraphics` 的 `CGFloat / CGSize / CGPoint / CGRect`（纯值、线程安全、与 UIKit/AppKit/CoreText 零转换；若未来跨 Linux/Android 再用 `#if canImport(CoreGraphics)` 兜底）。
-- **不引入 `protocol View`**：只保留 `protocol Layout`，组合界面直接用 Swift 函数或结构体。
+- **`LayoutCore` 不引入 `protocol View`**：内核只保留 `protocol Layout`，组合纯布局可直接用 Swift 函数或结构体；上层与 `Layout` 正交的声明式 `View` 设计见 [view-design.md](view-design.md)。
 - **结果树自相似**：`LayoutResult` 直接持有相对父节点的 `frame: CGRect` 与 `children: [LayoutResult]`，砍掉多余的嵌套 `Child` 包装类型。
 - **不引入 `LayoutContext` / `LayoutCache` / `throws` / 像素对齐**：
   - **取消**：直接读 Swift 原生同步属性 `Task.isCancelled`，零参数污染、零 `try`。
@@ -168,7 +168,7 @@ public extension LayoutResult {
    - 后台线程算完 `LayoutResult` 后，`heightForRowAt` 直接读 `result.frame.height`，主线程 `result.apply(to: cell)` 统一回写，并自动隐藏上轮出现但本轮缺席的视图（防复用串显）。
 3. **动态复用子 View**
    - 有上限（如 0~9 张图）：直接用 Cell 的 `[UIImageView]` 数组 + 自动隐藏；
-   - 无上限（如动态标签流）：只在局部放一个 `LayoutReuseContainer` 托管 Diff 与复用池，不侵入其余 `UIView`。
+   - 无上限（如动态标签流）：使用上层 `LayoutMountView` + `ViewReusePool` 托管 Diff 与跨 Cell 复用，不侵入其余 `UIView`。
 
 ---
 

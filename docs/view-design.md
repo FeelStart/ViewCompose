@@ -26,26 +26,40 @@ View（身份 + 渲染蓝图 + 组合）
 ```swift
 import LayoutCore
 
-// 1. 稳定身份：按树结构路径自动派生，或由 .id(_:) 显式覆盖，用于 Diff 与状态保持
+// 1. 稳定身份：按树结构路径确定性派生，或由 .viewID(_:) 显式覆盖，用于 Diff 与状态保持
 public struct ViewID: Hashable, Sendable {
     public var rawValue: UInt64
+
+    public static let root = ViewID(0x9E37_79B9_7F4A_7C15)
 
     public init(_ rawValue: UInt64 = 0) {
         self.rawValue = rawValue
     }
 
+    /// 按子节点下标确定性派生（不依赖进程随机种子，跨运行稳定）
     public func child(_ index: Int) -> ViewID {
-        var hasher = Hasher()
-        hasher.combine(rawValue)
-        hasher.combine(index)
-        return ViewID(UInt64(bitPattern: Int64(hasher.finalize())))
+        ViewID(Self.mix(rawValue, UInt64(bitPattern: Int64(index)) ^ 0xA076_1D64_78BD_642F))
     }
 
+    /// 按分支标签确定性派生（用于 if / else 条件切换时隔离分支身份）
+    public func branch(_ tag: UInt64) -> ViewID {
+        ViewID(Self.mix(rawValue, tag ^ 0xE703_7ED1_A0B4_28DB))
+    }
+
+    /// 按显式业务键派生稳定身份（用于动态列表 / 重排场景）
     public func keyed<K: Hashable>(_ key: K) -> ViewID {
         var hasher = Hasher()
         hasher.combine(rawValue)
+        hasher.combine(ObjectIdentifier(K.self))
         hasher.combine(key)
         return ViewID(UInt64(bitPattern: Int64(hasher.finalize())))
+    }
+
+    private static func mix(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        var x = a ^ (b &+ 0x9E37_79B9_7F4A_7C15 &+ (a << 6) &+ (a >> 2))
+        x = (x ^ (x >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        x = (x ^ (x >> 27)) &* 0x94D0_49BB_1331_11EB
+        return x ^ (x >> 31)
     }
 }
 
@@ -53,21 +67,25 @@ public struct ViewID: Hashable, Sendable {
 public struct MountSpec: Sendable {
     public var id: ViewID
     public var reuseID: String
-    /// 主线程创建原生视图（由 ReusePool 按 reuseID 缓存复用）
+    /// 主线程创建原生视图（由 ViewReusePool 按 reuseID 缓存复用）
     public var make: @MainActor @Sendable () -> AnyObject
     /// 主线程幂等更新视图属性，同时接收几何阶段产出的 artifact（如 CoreText 排版结果）
     public var update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+    /// 几何阶段产出的不可变附带产物（透传给 update，避免被外层包装覆盖）
+    public var artifact: (any Sendable)?
 
     public init(
         id: ViewID,
         reuseID: String,
         make: @escaping @MainActor @Sendable () -> AnyObject,
-        update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+        update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
+        artifact: (any Sendable)? = nil
     ) {
         self.id = id
         self.reuseID = reuseID
         self.make = make
         self.update = update
+        self.artifact = artifact
     }
 }
 
@@ -123,10 +141,13 @@ private struct _MountedLayout<Measure: Layout>: Layout {
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         var r = measure.layout(in: constraints)
         let artifact = r.payload // 保留几何阶段产物，不丢失！
-        let spec = MountSpec(id: id, reuseID: reuseID, make: make) { view, _ in
-            update(view, artifact)
-        }
-        r.payload = spec
+        r.payload = MountSpec(
+            id: id,
+            reuseID: reuseID,
+            make: make,
+            update: update,
+            artifact: artifact
+        )
         return r
     }
 }
@@ -184,8 +205,9 @@ struct FeedCard: View, Sendable {
 // 后台线程预排（零 UIView 创建）：
 let result = FeedCard(item: item).layout(in: .fixed(width: 375))
 
-// 主线程通用 Cell 挂载（一行完成 Diff + 跨 Cell 复用）：
-cell.mountView.render(result, reusePool: sharedPool)
+// 主线程通用 Cell 挂载（Cell 初始化时传入 sharedPool，一行完成 Diff + 跨 Cell 复用）：
+// let mountView = LayoutMountView(reusePool: sharedPool)
+cell.mountView.mount(result)
 ```
 
 ---

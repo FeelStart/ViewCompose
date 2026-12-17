@@ -1,136 +1,207 @@
-import ViewCompose
+import Observation
 import UIKit
+import ViewCompose
 
-/// 场景 3：FlowLayout 流式换行 & WaterfallLayout 多列瀑布流
-final class AdvancedDemoViewController: UIViewController {
-    private let modeControl = UISegmentedControl(items: ["FlowLayout", "Waterfall (2列)", "Waterfall (3列)"])
-    private let wireframeLabel = UILabel()
-    private let wireframeSwitch = UISwitch()
-    private let addButton = UIButton(type: .system)
-    private let statusLabel = UILabel()
-    private let scrollView = UIScrollView()
-    private let canvas = IOSCanvasView()
+// MARK: - 1. 响应式状态（纯 Swift Observation，零 UIKit 控件样板）
 
-    private var tags: [(String, CGFloat, CGFloat, UInt32)] = [
-        ("Swift 6", 76, 30, 0x3B82F6), ("Single-Pass", 104, 36, 0x8B5CF6),
-        ("CoreGraphics", 106, 28, 0x10B981), ("Sendable", 84, 34, 0xF59E0B),
-        ("B-Tree Index", 106, 30, 0xEF4444), ("ScrollAnchor", 106, 34, 0x06B6D4),
-        ("CoreText", 86, 30, 0x6366F1), ("Observation", 100, 32, 0xEC4899),
-        ("Pixel Snap", 94, 30, 0x14B8A6), ("LazyList", 82, 34, 0xF97316),
-    ]
+private enum AdvancedLayoutMode: Int, CaseIterable, Sendable {
+    case flow = 0
+    case waterfall2 = 1
+    case waterfall3 = 2
 
-    private var waterfallItems: [(String, CGFloat, UInt32)] = [
-        ("#1 极简内核", 110, 0x3B82F6), ("#2 异步文本", 72, 0x10B981),
-        ("#3 B-Tree", 145, 0x8B5CF6), ("#4 锚点防抖", 88, 0xF59E0B),
-        ("#5 流式换行", 128, 0xEC4899), ("#6 瀑布流", 64, 0x06B6D4),
-        ("#7 响应式", 118, 0xEF4444), ("#8 像素对齐", 94, 0x14B8A6),
-    ]
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = uiColor(0xF8FAFC)
-
-        modeControl.selectedSegmentIndex = 0
-        modeControl.addTarget(self, action: #selector(relayoutCanvas), for: .valueChanged)
-
-        wireframeLabel.text = "线框"
-        wireframeLabel.font = .systemFont(ofSize: 13.5, weight: .medium)
-        wireframeSwitch.addTarget(self, action: #selector(relayoutCanvas), for: .valueChanged)
-
-        var addConfig = UIButton.Configuration.tinted()
-        addConfig.title = "+ 添加"
-        addConfig.cornerStyle = .medium
-        addButton.configuration = addConfig
-        addButton.addTarget(self, action: #selector(addItem), for: .touchUpInside)
-
-        statusLabel.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        statusLabel.textColor = uiColor(0x475569)
-
-        scrollView.alwaysBounceVertical = true
-        scrollView.addSubview(canvas)
-
-        for v in [modeControl, wireframeLabel, wireframeSwitch, addButton, statusLabel, scrollView] {
-            view.addSubview(v)
+    var title: String {
+        switch self {
+        case .flow: return "FlowLayout"
+        case .waterfall2: return "Waterfall (2列)"
+        case .waterfall3: return "Waterfall (3列)"
         }
     }
+}
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let safe = view.safeAreaInsets
-        view.applyLayout {
-            VStack(spacing: 12) {
-                HStack {
-                    modeControl.weight(1)
-                }
-                HStack(spacing: 10, alignment: .center) {
-                    wireframeLabel
-                    wireframeSwitch
-                    Spacer()
-                    addButton
-                }
-                HStack {
-                    statusLabel.weight(1)
-                }
-                scrollView.weight(1)
-            }
-            .padding(EdgeInsets(top: safe.top + 12, leading: safe.left + 16, bottom: safe.bottom + 8, trailing: safe.right + 16))
-        }
-        relayoutCanvas()
-    }
+private struct AdvancedTagItem: Sendable {
+    let id: String
+    let title: String
+    let hex: UInt32
+}
 
-    @objc private func addItem() {
+private struct AdvancedCardItem: Sendable {
+    let id: String
+    let title: String
+    let height: CGFloat
+    let hex: UInt32
+}
+
+@MainActor
+@Observable
+private final class AdvancedDemoState {
+    var mode: AdvancedLayoutMode = .flow
+    var showWireframe = false
+
+    var tags: [AdvancedTagItem] = [
+        .init(id: "t1", title: "Swift 6", hex: 0x3B82F6),
+        .init(id: "t2", title: "Single-Pass", hex: 0x8B5CF6),
+        .init(id: "t3", title: "CoreGraphics", hex: 0x10B981),
+        .init(id: "t4", title: "Sendable", hex: 0xF59E0B),
+        .init(id: "t5", title: "B-Tree Index", hex: 0xEF4444),
+        .init(id: "t6", title: "ScrollAnchor", hex: 0x06B6D4),
+        .init(id: "t7", title: "CoreText", hex: 0x6366F1),
+        .init(id: "t8", title: "Observation", hex: 0xEC4899),
+        .init(id: "t9", title: "MountEngine", hex: 0x14B8A6),
+        .init(id: "t10", title: "ViewReusePool", hex: 0xF97316),
+    ]
+
+    var waterfallItems: [AdvancedCardItem] = [
+        .init(id: "w1", title: "#1 极简内核", height: 110, hex: 0x3B82F6),
+        .init(id: "w2", title: "#2 异步文本", height: 72, hex: 0x10B981),
+        .init(id: "w3", title: "#3 B-Tree", height: 145, hex: 0x8B5CF6),
+        .init(id: "w4", title: "#4 锚点防抖", height: 88, hex: 0xF59E0B),
+        .init(id: "w5", title: "#5 流式换行", height: 128, hex: 0xEC4899),
+        .init(id: "w6", title: "#6 瀑布流", height: 64, hex: 0x06B6D4),
+        .init(id: "w7", title: "#7 响应式", height: 118, hex: 0xEF4444),
+        .init(id: "w8", title: "#8 像素对齐", height: 94, hex: 0x14B8A6),
+    ]
+
+    func addItem() {
         let palette: [UInt32] = [0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4, 0xEF4444]
-        if modeControl.selectedSegmentIndex == 0 {
+        if mode == .flow {
             let idx = tags.count + 1
-            tags.append(("Tag #\(idx)", CGFloat(68 + (idx * 19) % 58), CGFloat(28 + (idx % 3) * 5), palette[idx % palette.count]))
+            tags.append(.init(id: "t\(idx)", title: "Tag #\(idx)", hex: palette[idx % palette.count]))
         } else {
             let idx = waterfallItems.count + 1
-            waterfallItems.append(("#\(idx) 卡片", CGFloat(68 + (idx * 27) % 86), palette[idx % palette.count]))
+            waterfallItems.append(.init(
+                id: "w\(idx)",
+                title: "#\(idx) 卡片",
+                height: CGFloat(68 + (idx * 27) % 86),
+                hex: palette[idx % palette.count]
+            ))
         }
-        relayoutCanvas()
     }
+}
 
-    @objc private func relayoutCanvas() {
-        let width = max(240, scrollView.bounds.width)
-        canvas.showWireframe = wireframeSwitch.isOn
-        let mode = modeControl.selectedSegmentIndex
-        let start = CFAbsoluteTimeGetCurrent()
+// MARK: - 2. 整页声明式 View（模式切换 + 工具栏 + FlowLayout / WaterfallLayout 写在一起）
 
-        let result: LayoutResult
-        if mode == 0 {
-            let layout = DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 14) {
+private struct AdvancedDemoPageView: View, Sendable {
+    let mode: AdvancedLayoutMode
+    let showWireframe: Bool
+    let tags: [AdvancedTagItem]
+    let waterfallItems: [AdvancedCardItem]
+    let onSelectMode: @MainActor @Sendable (AdvancedLayoutMode) -> Void
+    let onToggleWireframe: @MainActor @Sendable () -> Void
+    let onAddItem: @MainActor @Sendable () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            // 模式切换分段栏
+            HStack(spacing: 4, alignment: .center) {
+                for item in AdvancedLayoutMode.allCases {
+                    let active = mode == item
+                    HStack(alignment: .center) {
+                        Spacer()
+                        Text(item.title, fontSize: 12.5, maxLines: 1, color: active ? 0xFFFFFF : 0x475569)
+                        Spacer()
+                    }
+                    .padding(EdgeInsets(horizontal: 6, vertical: 7))
+                    .background(active ? 0x2563EB : 0xFFFFFF, cornerRadius: 8)
+                    .onTap { onSelectMode(item) }
+                    .weight(1)
+                    .viewID("mode-\(item.rawValue)")
+                }
+            }
+            .padding(3)
+            .background(0xE2E8F0, cornerRadius: 10)
+
+            // 工具栏：线框开关 + 添加元素
+            HStack(spacing: 10, alignment: .center) {
+                Text(showWireframe ? "线框调试: 开" : "线框调试: 关", fontSize: 12.5, maxLines: 1, color: showWireframe ? 0xFFFFFF : 0x334155)
+                    .padding(EdgeInsets(horizontal: 12, vertical: 7))
+                    .background(showWireframe ? 0xEF4444 : 0xFFFFFF, cornerRadius: 8, border: showWireframe ? nil : 0xCBD5E1)
+                    .onTap(onToggleWireframe)
+
+                Spacer()
+
+                Text(mode == .flow ? "+ 添加标签" : "+ 添加卡片", fontSize: 12.5, maxLines: 1, color: 0xFFFFFF)
+                    .padding(EdgeInsets(horizontal: 12, vertical: 7))
+                    .background(0x2563EB, cornerRadius: 8)
+                    .onTap(onAddItem)
+            }
+
+            // 布局画布：FlowLayout 或多列 WaterfallLayout
+            switch mode {
+            case .flow:
                 FlowLayout(horizontalSpacing: 10, verticalSpacing: 10, rowAlignment: .center) {
-                    for (title, w, h, hex) in tags {
-                        DemoBox(width: w, height: h, title: title, fill: hex, cornerRadius: h / 2)
+                    for item in tags {
+                        Text(item.title, fontSize: 13, maxLines: 1, color: 0xFFFFFF)
+                            .padding(EdgeInsets(horizontal: 12, vertical: 7))
+                            .background(item.hex, cornerRadius: 15)
+                            .viewID(item.id)
                     }
                 }
                 .padding(16)
-            }
-            result = layout.layout(in: .fixed(width: width))
-        } else {
-            let cols = mode == 1 ? 2 : 3
-            let layout = DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 14) {
-                WaterfallLayout(columns: cols, columnSpacing: 10, rowSpacing: 10) {
-                    for (title, h, hex) in waterfallItems {
-                        DemoBox(height: h, title: title, fill: hex, cornerRadius: 10)
+                .background(0xFFFFFF, cornerRadius: 14, border: 0xCBD5E1)
+
+            case .waterfall2, .waterfall3:
+                WaterfallLayout(columns: mode == .waterfall2 ? 2 : 3, columnSpacing: 10, rowSpacing: 10) {
+                    for item in waterfallItems {
+                        ZStack(alignment: .center) {
+                            ColorView(item.hex, cornerRadius: 10)
+                            Text(item.title, fontSize: 13, maxLines: 2, color: 0xFFFFFF)
+                                .padding(8)
+                        }
+                        .size(height: item.height)
+                        .viewID(item.id)
                     }
                 }
                 .padding(16)
+                .background(0xFFFFFF, cornerRadius: 14, border: 0xCBD5E1)
             }
-            result = layout.layout(in: .fixed(width: width))
         }
+        .padding(EdgeInsets(top: 12, leading: 16, bottom: 24, trailing: 16))
+    }
+}
 
-        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-        let contentHeight = result.frame.height + 24
-        canvas.frame = CGRect(x: 0, y: 0, width: width, height: contentHeight)
-        canvas.drawOrigin = CGPoint(x: 0, y: 4)
-        canvas.layoutResult = result
-        scrollView.contentSize = CGSize(width: width, height: contentHeight)
+// MARK: - 3. 场景 3：纯声明式 VC（零 addSubview / 零 viewDidLayoutSubviews / 零 applyLayout）
 
-        statusLabel.text = String(
-            format: "尺寸: %.0f × %.0f pt  |  元素: %d  |  耗时: %.3f ms",
-            result.frame.width, result.frame.height,
-            mode == 0 ? tags.count : waterfallItems.count, ms
+final class AdvancedDemoViewController: ComposeHostingController {
+    private let state: AdvancedDemoState
+    private let metricsBadge = UILabel()
+
+    init() {
+        let state = AdvancedDemoState()
+        self.state = state
+
+        var badgeRef: UILabel?
+        var mountRef: LayoutMountView?
+
+        super.init(
+            scrollable: true,
+            reusePool: ViewReusePool(maxPerReuseID: 64),
+            onCommit: { metrics in
+                badgeRef?.text = String(
+                    format: "%.0f×%.0f · 挂载 %d · 池 %d",
+                    metrics.size.width, metrics.size.height, metrics.mountedCount, metrics.poolCount
+                )
+                badgeRef?.sizeToFit()
+                if let mountRef {
+                    applyWireframeBorders(to: mountRef, enabled: state.showWireframe)
+                }
+            },
+            content: {
+                AdvancedDemoPageView(
+                    mode: state.mode,
+                    showWireframe: state.showWireframe,
+                    tags: state.tags,
+                    waterfallItems: state.waterfallItems,
+                    onSelectMode: { state.mode = $0 },
+                    onToggleWireframe: { state.showWireframe.toggle() },
+                    onAddItem: { state.addItem() }
+                )
+            }
         )
+
+        metricsBadge.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        metricsBadge.textColor = uiColor(0x475569)
+        badgeRef = metricsBadge
+        mountRef = mountView
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: metricsBadge)
     }
 }

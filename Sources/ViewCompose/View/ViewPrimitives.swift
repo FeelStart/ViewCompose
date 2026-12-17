@@ -328,6 +328,46 @@ public struct Text: View, Sendable, _ViewLowering {
 }
 #endif
 
+// MARK: - 4.5 交互修饰器：TappableView（.onTap，保持 Sendable 与 Z-Order 正确）
+
+public struct TappableView<Content: View>: View, _ViewLowering {
+    public var content: Content
+    public var action: @MainActor @Sendable () -> Void
+
+    public init(content: Content, action: @escaping @MainActor @Sendable () -> Void) {
+        self.content = content
+        self.action = action
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        _TappableLayout(
+            id: id,
+            child: _lowerView(content, id: id.child(0)),
+            action: action
+        )
+    }
+}
+
+extension TappableView: Sendable where Content: Sendable {}
+
+private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
+    let id: ViewID
+    let child: any Layout
+    let action: @MainActor @Sendable () -> Void
+
+    var _wrappedLayout: any Layout { child }
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        var r = child.layout(in: constraints)
+        r.frame.origin = .zero
+        let tapChild = LayoutResult(
+            frame: CGRect(origin: .zero, size: r.frame.size),
+            payload: _makeTapControlSpec(id: id.branch(2), action: action)
+        )
+        return LayoutResult(frame: CGRect(origin: .zero, size: r.frame.size), children: [r, tapChild])
+    }
+}
+
 // MARK: - 5. View 链式修饰语法糖
 
 public extension View {
@@ -368,6 +408,10 @@ public extension View {
             ),
             content: self
         )
+    }
+
+    func onTap(_ action: @escaping @MainActor @Sendable () -> Void) -> TappableView<Self> {
+        TappableView(content: self, action: action)
     }
 }
 
@@ -427,6 +471,41 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
 }
 
 @MainActor
+private final class _TapControl: UIControl {
+    var onTap: (@MainActor @Sendable () -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isHighlighted: Bool {
+        didSet {
+            backgroundColor = isHighlighted ? UIColor.black.withAlphaComponent(0.08) : .clear
+        }
+    }
+
+    @objc private func handleTap() {
+        onTap?()
+    }
+}
+
+private func _makeTapControlSpec(id: ViewID, action: @escaping @MainActor @Sendable () -> Void) -> MountSpec {
+    MountSpec(
+        id: id,
+        reuseID: "ViewCompose.TapControl",
+        make: { _TapControl() },
+        update: { obj, _ in
+            guard let control = obj as? _TapControl else { return }
+            control.onTap = action
+        }
+    )
+}
+
+@MainActor
 private func _makeCoreTextView() -> AnyObject {
     _CoreTextDisplayView()
 }
@@ -475,6 +554,57 @@ public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
 
 extension PlatformView: Sendable where Measure: Sendable {}
 
+/// 托管持久 UIKit 视图实例（如 `UITableView` / `UICollectionView` / `MKMapView`），不进入复用池，
+/// 显式标记非 `Sendable` 以在编译期禁止跨线程传入 `AsyncLayoutScheduler`，需搭配同步求解使用。
+public struct HostedView<V: UIView, Measure: Layout>: View, _ViewLowering {
+    public let view: V
+    public var measure: Measure
+    public var update: (@MainActor @Sendable (V) -> Void)?
+
+    public init(
+        _ view: V,
+        measure: Measure,
+        update: (@MainActor @Sendable (V) -> Void)? = nil
+    ) {
+        self.view = view
+        self.measure = measure
+        self.update = update
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        let hosted = view
+        let onUpdate = update
+        return MountLeaf(
+            measure: measure,
+            reuseID: "",
+            make: { hosted },
+            update: { obj, _ in
+                if let typed = obj as? V {
+                    onUpdate?(typed)
+                }
+            }
+        )._makeLayout(id: id)
+    }
+}
+
+public struct _HostedFlexibleMeasure: Layout, Sendable {
+    public init() {}
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
+        let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
+        return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
+    }
+}
+
+public extension HostedView where Measure == _HostedFlexibleMeasure {
+    init(_ view: V, update: (@MainActor @Sendable (V) -> Void)? = nil) {
+        self.init(view, measure: _HostedFlexibleMeasure(), update: update)
+    }
+}
+
+@available(*, unavailable)
+extension HostedView: Sendable {}
+
 #elseif canImport(AppKit) && !targetEnvironment(macCatalyst)
 import AppKit
 
@@ -517,6 +647,38 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
             v.layer?.borderColor = style.borderColor.map { _nsColor($0).cgColor }
             v.layer?.borderWidth = style.borderColor != nil ? style.borderWidth : 0
             v.alphaValue = style.alpha
+        }
+    )
+}
+
+@MainActor
+private final class _TapControl: NSView {
+    var onTap: (@MainActor @Sendable () -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        layer?.backgroundColor = nil
+        let point = convert(event.locationInWindow, from: nil)
+        if bounds.contains(point) {
+            onTap?()
+        }
+    }
+}
+
+private func _makeTapControlSpec(id: ViewID, action: @escaping @MainActor @Sendable () -> Void) -> MountSpec {
+    MountSpec(
+        id: id,
+        reuseID: "ViewCompose.TapControl",
+        make: { _TapControl() },
+        update: { obj, _ in
+            guard let control = obj as? _TapControl else { return }
+            control.onTap = action
         }
     )
 }
@@ -569,4 +731,55 @@ public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
 }
 
 extension PlatformView: Sendable where Measure: Sendable {}
+
+/// 托管持久 AppKit 视图实例（如 `NSTableView` / `NSScrollView`），不进入复用池，
+/// 显式标记非 `Sendable` 以在编译期禁止跨线程传入 `AsyncLayoutScheduler`，需搭配同步求解使用。
+public struct HostedView<V: NSView, Measure: Layout>: View, _ViewLowering {
+    public let view: V
+    public var measure: Measure
+    public var update: (@MainActor @Sendable (V) -> Void)?
+
+    public init(
+        _ view: V,
+        measure: Measure,
+        update: (@MainActor @Sendable (V) -> Void)? = nil
+    ) {
+        self.view = view
+        self.measure = measure
+        self.update = update
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        let hosted = view
+        let onUpdate = update
+        return MountLeaf(
+            measure: measure,
+            reuseID: "",
+            make: { hosted },
+            update: { obj, _ in
+                if let typed = obj as? V {
+                    onUpdate?(typed)
+                }
+            }
+        )._makeLayout(id: id)
+    }
+}
+
+public struct _HostedFlexibleMeasure: Layout, Sendable {
+    public init() {}
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
+        let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
+        return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
+    }
+}
+
+public extension HostedView where Measure == _HostedFlexibleMeasure {
+    init(_ view: V, update: (@MainActor @Sendable (V) -> Void)? = nil) {
+        self.init(view, measure: _HostedFlexibleMeasure(), update: update)
+    }
+}
+
+@available(*, unavailable)
+extension HostedView: Sendable {}
 #endif

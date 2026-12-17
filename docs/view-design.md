@@ -205,9 +205,8 @@ struct FeedCard: View, Sendable {
 // 后台线程预排（零 UIView 创建）：
 let result = FeedCard(item: item).layout(in: .fixed(width: 375))
 
-// 主线程通用 Cell 挂载（Cell 初始化时传入 sharedPool，一行完成 Diff + 跨 Cell 复用）：
-// let mountView = LayoutMountView(reusePool: sharedPool)
-cell.mountView.mount(result)
+// 主线程通用 Cell 挂载（一行完成 Diff + 跨 Cell 复用）：
+cell.mountView.render(result, reusePool: sharedPool)
 ```
 
 ---

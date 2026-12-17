@@ -95,7 +95,9 @@ public final class MountEngine {
             guard let oldEntry = mountedByID[oldID] else { continue }
             if desiredReuseByID[oldID] != oldEntry.reuseID {
                 host.mountRemove(oldEntry.view)
-                reusePool?.enqueue(oldEntry.view, reuseID: oldEntry.reuseID)
+                if !oldEntry.reuseID.isEmpty {
+                    reusePool?.enqueue(oldEntry.view, reuseID: oldEntry.reuseID)
+                }
             } else {
                 nextMountedByID[oldID] = oldEntry
             }
@@ -112,7 +114,11 @@ public final class MountEngine {
                 view = existing.view
                 host.mountMove(view, to: zIndex)
             } else {
-                view = reusePool?.dequeue(reuseID: spec.reuseID, make: spec.make) ?? spec.make()
+                if !spec.reuseID.isEmpty, let reusePool {
+                    view = reusePool.dequeue(reuseID: spec.reuseID, make: spec.make)
+                } else {
+                    view = spec.make()
+                }
                 nextMountedByID[spec.id] = MountedEntry(id: spec.id, reuseID: spec.reuseID, view: view)
                 host.mountInsert(view, at: zIndex)
             }
@@ -130,7 +136,9 @@ public final class MountEngine {
         for id in mountedOrder {
             if let entry = mountedByID[id] {
                 host.mountRemove(entry.view)
-                reusePool?.enqueue(entry.view, reuseID: entry.reuseID)
+                if !entry.reuseID.isEmpty {
+                    reusePool?.enqueue(entry.view, reuseID: entry.reuseID)
+                }
             }
         }
         mountedByID.removeAll()

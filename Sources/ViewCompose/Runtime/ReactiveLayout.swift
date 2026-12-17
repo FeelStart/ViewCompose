@@ -26,6 +26,18 @@ public final class ReactiveLayoutDriver {
         evaluateAndTrack()
     }
 
+    public init<V: View>(
+        constraints: SizeConstraints,
+        rootID: ViewID = .root,
+        @ViewBuilder view: @escaping @MainActor () -> V,
+        onUpdate: @escaping @MainActor (LayoutResult) -> Void
+    ) {
+        self.constraints = constraints
+        self.build = { _LoweredSyncView(view: view(), rootID: rootID) }
+        self.onUpdate = onUpdate
+        evaluateAndTrack()
+    }
+
     /// 更新容器约束并立即重算
     public func update(constraints: SizeConstraints) {
         guard !isStopped, self.constraints != constraints else { return }
@@ -114,6 +126,31 @@ public final class AsyncReactiveLayoutDriver {
         captureAndDispatch()
     }
 
+    public init<V: View & Sendable>(
+        constraints: SizeConstraints,
+        rootID: ViewID = .root,
+        scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
+        priority: TaskPriority = .userInitiated,
+        @ViewBuilder view: @escaping @MainActor () -> V,
+        onUpdate: @escaping @MainActor (LayoutResult) -> Void
+    ) {
+        self.constraints = constraints
+        self.scheduler = scheduler
+        self.priority = priority
+        self.onUpdate = onUpdate
+        self.captureSnapshot = { onChange in
+            let snapshot: V = withObservationTracking {
+                view()
+            } onChange: {
+                onChange()
+            }
+            return { targetConstraints, scheduler, priority in
+                await scheduler.layout(snapshot, in: targetConstraints, rootID: rootID, priority: priority)
+            }
+        }
+        captureAndDispatch()
+    }
+
     public func update(constraints: SizeConstraints) {
         guard !isStopped, self.constraints != constraints else { return }
         self.constraints = constraints
@@ -162,6 +199,15 @@ public final class AsyncReactiveLayoutDriver {
             guard let self, !self.isStopped, self.isRebuildScheduled else { return }
             self.captureAndDispatch()
         }
+    }
+}
+
+private struct _LoweredSyncView<V: View>: Layout {
+    let view: V
+    let rootID: ViewID
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        view.layout(in: constraints, rootID: rootID)
     }
 }
 

@@ -11,8 +11,8 @@ final class FlippedView: NSView {
 @MainActor
 class DemoPageViewController: NSViewController {
     let statusLabel = NSTextField(labelWithString: "")
-    let inspectorLabel = NSTextField(labelWithString: "提示: 移动鼠标到画布节点上可实时检视精确 frame")
-    let canvas = DemoCanvasView()
+    let inspectorLabel = NSTextField(labelWithString: "提示: 移动鼠标到挂载节点上可实时检视 reuseID 与精确 frame")
+    let canvas = DemoMountCanvasView()
     private var toolbarViews: [NSView] = []
     private var contentView: NSView { bodyView ?? canvas }
     var bodyView: NSView?
@@ -38,7 +38,7 @@ class DemoPageViewController: NSViewController {
                     node.label, node.rect.minX, node.rect.minY, node.rect.width, node.rect.height
                 )
             } else {
-                self.inspectorLabel.stringValue = "提示: 移动鼠标到画布节点上可实时检视精确 frame"
+                self.inspectorLabel.stringValue = "提示: 移动鼠标到挂载节点上可实时检视 reuseID 与精确 frame"
             }
         }
 

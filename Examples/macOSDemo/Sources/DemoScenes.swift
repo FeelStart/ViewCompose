@@ -2,227 +2,345 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import ViewCompose
 import Observation
+import ViewCompose
 
-// MARK: - 场景 1：卡片组合（@LayoutBuilder + HStack/VStack/ZStack/Weight/Spacer/TextLayout）
+// MARK: - 通用声明式小组件（复用于各场景）
+
+/// 基于 PlatformView 的圆角徽章/头像（享受 ViewReusePool 复用）
+struct DemoAvatarView: View, Sendable {
+    let text: String
+    let fill: UInt32
+    let size: CGFloat
+
+    var body: some View {
+        PlatformView(
+            reuseID: "Demo.Avatar",
+            measure: FixedSize(width: size, height: size),
+            make: { () -> NSTextField in
+                let label = NSTextField(labelWithString: "")
+                label.alignment = .center
+                label.font = .systemFont(ofSize: 13, weight: .bold)
+                label.textColor = .white
+                label.wantsLayer = true
+                return label
+            },
+            update: { label, _ in
+                label.stringValue = text
+                label.layer?.backgroundColor = nsColor(fill).cgColor
+                label.layer?.cornerRadius = size / 2
+                label.layer?.masksToBounds = true
+            }
+        )
+    }
+}
+
+// MARK: - 场景 1：声明式 View 卡片（View + LayoutMountView + ViewReusePool）
+
+struct FeedCardView: View, Sendable {
+    let showVIP: Bool
+    let longText: Bool
+    let maxLines: Int
+
+    var body: some View {
+        let text = longText
+            ? "ViewCompose 将 Layout 几何求解与 View 渲染挂载正交分层：纯值声明式树在后台无锁完成 CoreText 排版与单遍测量，主线程由 MountEngine 按 ViewID 增量 Diff 并复用视图。"
+            : "极简 LayoutCore + 正交 View + MountEngine。"
+
+        VStack(spacing: 12) {
+            HStack(spacing: 12, alignment: .center) {
+                ZStack(alignment: .bottomTrailing) {
+                    DemoAvatarView(text: "VC", fill: 0x3B82F6, size: 44)
+                    ColorView(0x22C55E, cornerRadius: 6, border: 0xFFFFFF, borderWidth: 2)
+                        .size(width: 12, height: 12)
+                }
+                VStack(spacing: 4) {
+                    HStack(spacing: 6, alignment: .center) {
+                        Text("ViewCompose 架构师", fontSize: 15, maxLines: 1, color: 0x0F172A)
+                        if showVIP {
+                            Text("PRO", fontSize: 11, maxLines: 1, color: 0xFFFFFF)
+                                .padding(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                                .background(0xF59E0B, cornerRadius: 4)
+                        }
+                    }
+                    Text("Swift 6 Strict Concurrency · LayoutMountView", fontSize: 12, maxLines: 1, color: 0x64748B)
+                }
+                .weight(1)
+                Text("关注", fontSize: 12, maxLines: 1, color: 0x1D4ED8)
+                    .padding(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+                    .background(0xDBEAFE, cornerRadius: 12)
+            }
+            Text(text, fontSize: 14, lineSpacing: 4, maxLines: maxLines, color: 0x334155)
+            HStack(spacing: 8, alignment: .center) {
+                Text("点赞 128", fontSize: 12, maxLines: 1, color: 0x334155)
+                    .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                    .background(0xF1F5F9, cornerRadius: 8)
+                Text("评论 32", fontSize: 12, maxLines: 1, color: 0x334155)
+                    .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                    .background(0xF1F5F9, cornerRadius: 8)
+                Spacer()
+                Text("刚刚", fontSize: 11, maxLines: 1, color: 0x64748B)
+                    .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+                    .background(0xF8FAFC, cornerRadius: 6, border: 0xE2E8F0)
+            }
+        }
+        .padding(16)
+        .background(0xFFFFFF, cornerRadius: 14, border: 0xCBD5E1)
+    }
+}
 
 @MainActor
 final class CardPlaygroundViewController: DemoPageViewController {
     private lazy var widthLabel = NSTextField(labelWithString: "容器宽度: 420 pt")
     private lazy var widthSlider = makeSlider(value: 420, min: 240, max: 720, action: #selector(relayout))
-    private lazy var maxLinesSegment = makeSegment(["不限行", "最多 2 行", "单行"], action: #selector(relayout))
     private lazy var vipToggle = makeCheckbox("VIP 徽章", on: true, action: #selector(relayout))
     private lazy var longTextToggle = makeCheckbox("长文案", on: true, action: #selector(relayout))
+    private lazy var maxLinesSegment = makeSegment(["不限行", "最多 2 行", "单行"], selected: 0, action: #selector(relayout))
     private lazy var wireframeToggle = makeCheckbox("线框调试", action: #selector(relayout))
 
     override func makeToolbarControls() -> [NSView] {
-        [widthLabel, widthSlider, maxLinesSegment, vipToggle, longTextToggle, wireframeToggle]
+        [widthLabel, widthSlider, vipToggle, longTextToggle, maxLinesSegment, wireframeToggle]
     }
 
-    override func loadView() {
-        super.loadView()
+    override func viewDidLoad() {
+        super.viewDidLoad()
         relayout()
-    }
-
-    static func makeFeedCard(showVIP: Bool, longText: Bool, maxLines: Int) -> some Layout & Sendable {
-        let body = longText
-            ? "ViewCompose 是一个基于 Swift 6 的极简布局引擎：Core 仅 3 个声明，支持单遍测量、CoreText 后台文本测量、万级 B-Tree 虚拟列表与 Observation 响应式重排。"
-            : "极简 Swift 6 布局内核，支持同步 UIKit/AppKit 与后台异步预排。"
-
-        return DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 14, tag: "FeedCard") {
-            VStack(spacing: 12) {
-                HStack(spacing: 12, alignment: .center) {
-                    ZStack(alignment: .bottomTrailing) {
-                        DemoBox(width: 48, height: 48, title: "LC", fill: 0x2563EB, cornerRadius: 24, tag: "Avatar")
-                        DemoBox(width: 14, height: 14, fill: 0x22C55E, border: 0xFFFFFF, cornerRadius: 7, tag: "OnlineDot")
-                    }
-                    VStack(spacing: 4) {
-                        HStack(spacing: 6, alignment: .center) {
-                            DemoText("ViewCompose 架构师", fontSize: 15, maxLines: 1, tag: "Title")
-                            if showVIP {
-                                DemoBox(width: 42, height: 18, title: "PRO", fill: 0xF59E0B, cornerRadius: 4, tag: "VIPBadge")
-                            }
-                        }
-                        DemoText("Swift 6 · Strict Concurrency", fontSize: 12, maxLines: 1, color: 0x64748B, tag: "Subtitle")
-                    }
-                    .weight(1)
-                    DemoBox(width: 68, height: 30, title: "关注", fill: 0x0F172A, cornerRadius: 15, tag: "FollowBtn")
-                }
-                DemoText(body, fontSize: 14, lineSpacing: 4, maxLines: maxLines, tag: "BodyText")
-                HStack(spacing: 8) {
-                    DemoBox(width: 72, height: 24, title: "#Swift6", fill: 0xEFF6FF, border: 0xBFDBFE, cornerRadius: 6, textColor: 0x1D4ED8)
-                    DemoBox(width: 82, height: 24, title: "#CoreText", fill: 0xF0FDF4, border: 0xBBF7D0, cornerRadius: 6, textColor: 0x15803D)
-                    Spacer()
-                    DemoBox(width: 64, height: 24, title: "赞 128", fill: 0xFEF2F2, border: 0xFECACA, cornerRadius: 6, textColor: 0xB91C1C)
-                }
-            }
-            .padding(16)
-        }
     }
 
     @objc private func relayout() {
-        let width = CGFloat(widthSlider.doubleValue.rounded())
-        let maxLines = [0, 2, 1][maxLinesSegment.selectedSegment]
+        let width = CGFloat(Int(widthSlider.doubleValue))
         widthLabel.stringValue = "容器宽度: \(Int(width)) pt"
-        canvas.showWireframe = wireframeToggle.state == .on
-        canvas.guideWidth = width
-        canvas.drawOrigin = CGPoint(x: 4, y: 18)
+        let maxLines = [0, 2, 1][maxLinesSegment.selectedSegment]
 
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = Self.makeFeedCard(
+        let card = Self.makeFeedCard(
             showVIP: vipToggle.state == .on,
             longText: longTextToggle.state == .on,
             maxLines: maxLines
-        ).layout(in: .fixed(width: width))
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-
-        canvas.layoutResult = result
-        statusLabel.stringValue = String(
-            format: "求解尺寸: %.1f × %.1f pt  |  耗时: %.3f ms  |  文本缓存: %d 条  |  Sendable: true",
-            result.frame.width, result.frame.height, elapsedMs, TextLayoutCache.shared.count
         )
-        view.needsLayout = true
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let result = canvas.render(card, in: .fixed(width: width))
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+
+        canvas.guideWidth = width
+        canvas.showWireframe = wireframeToggle.state == .on
+        statusLabel.stringValue = String(
+            format: "卡片: %.1f × %.1f pt  |  挂载 NSView: %d  |  文本缓存: %d  |  耗时: %.3f ms",
+            result.frame.width, result.frame.height, canvas.mountedSubviewCount, TextLayoutCache.shared.count, ms
+        )
+    }
+
+    nonisolated static func makeFeedCard(showVIP: Bool, longText: Bool, maxLines: Int = 0) -> FeedCardView {
+        FeedCardView(showVIP: showVIP, longText: longText, maxLines: maxLines)
     }
 }
 
-// MARK: - 场景 2：FlowLayout 与 WaterfallLayout
+// MARK: - 场景 2：FlowLayout 与 WaterfallLayout（声明式 View + ViewID 复用）
 
 @MainActor
 final class AdvancedLayoutsViewController: DemoPageViewController {
-    private lazy var modeControl = makeSegment(["FlowLayout 流式", "WaterfallLayout 瀑布流"], action: #selector(relayout))
-    private lazy var colsControl = makeSegment(["2 列", "3 列", "4 列"], selected: 1, action: #selector(relayout))
-    private lazy var alignControl = makeSegment(["顶对齐", "居中", "底对齐"], selected: 1, action: #selector(relayout))
-    private lazy var widthLabel = NSTextField(labelWithString: "宽: 560pt")
-    private lazy var widthSlider = makeSlider(value: 560, min: 240, max: 880, action: #selector(relayout))
-    private lazy var spacingLabel = NSTextField(labelWithString: "间距: 10pt")
-    private lazy var spacingSlider = makeSlider(value: 10, min: 4, max: 24, action: #selector(relayout))
-    private lazy var addBtn = makeButton("+ 添加项", action: #selector(addItem))
-    private lazy var resetBtn = makeButton("重置", action: #selector(resetItems))
-    private lazy var wireframeToggle = makeCheckbox("线框", action: #selector(relayout))
-
-    private static let defaultTags: [(String, CGFloat, CGFloat, UInt32)] = [
-        ("Swift 6", 74, 30, 0x3B82F6), ("Single-Pass O(N)", 128, 38, 0x8B5CF6),
-        ("CoreGraphics", 104, 28, 0x10B981), ("Sendable", 82, 34, 0xF59E0B),
-        ("B-Tree Index", 104, 30, 0xEF4444), ("ScrollAnchor", 104, 36, 0x06B6D4),
-        ("CoreText Async", 120, 30, 0x6366F1), ("Zero UIView Coupling", 154, 34, 0xEC4899),
-        ("Observation", 96, 28, 0x14B8A6), ("Pixel Snapping", 116, 36, 0xF97316),
-        ("LazyList", 80, 30, 0x84CC16), ("@LayoutBuilder", 120, 32, 0x0EA5E9),
-    ]
-
-    private static let defaultWaterfall: [(String, CGFloat, UInt32)] = [
-        ("#1 极简内核", 110, 0x3B82F6), ("#2 异步文本", 72, 0x10B981),
-        ("#3 B-Tree 索引", 145, 0x8B5CF6), ("#4 锚点防抖", 88, 0xF59E0B),
-        ("#5 流式换行", 128, 0xEC4899), ("#6 瀑布流", 64, 0x06B6D4),
-        ("#7 响应式驱动", 118, 0xEF4444), ("#8 像素对齐", 94, 0x14B8A6),
-        ("#9 复用池", 136, 0x6366F1), ("#10 严格并发", 82, 0xF97316),
-    ]
-
-    private var tags = defaultTags
-    private var waterfallItems = defaultWaterfall
-
-    override func makeToolbarControls() -> [NSView] {
-        [modeControl, colsControl, alignControl, widthLabel, widthSlider, spacingLabel, spacingSlider, addBtn, resetBtn, wireframeToggle]
+    private struct FlowItem: Sendable {
+        let id: String
+        let title: String
+        let height: CGFloat
+        let hex: UInt32
     }
 
-    override func loadView() {
-        super.loadView()
+    private struct WaterfallItem: Sendable {
+        let id: String
+        let title: String
+        let height: CGFloat
+        let hex: UInt32
+    }
+
+    private nonisolated static let defaultFlowItems: [FlowItem] = [
+        .init(id: "swift6", title: "Swift 6", height: 28, hex: 0x3B82F6),
+        .init(id: "core", title: "LayoutCore 25行", height: 34, hex: 0x8B5CF6),
+        .init(id: "view", title: "正交 View", height: 26, hex: 0x06B6D4),
+        .init(id: "mount", title: "MountEngine", height: 36, hex: 0x10B981),
+        .init(id: "pool", title: "ViewReusePool", height: 30, hex: 0xF59E0B),
+        .init(id: "btree", title: "B-Tree 索引", height: 28, hex: 0xEC4899),
+        .init(id: "ct", title: "CoreText 异步", height: 32, hex: 0x6366F1),
+        .init(id: "obs", title: "Observation", height: 28, hex: 0x14B8A6),
+        .init(id: "pixel", title: "边缘像素对齐", height: 30, hex: 0xF97316),
+    ]
+
+    private nonisolated static let defaultWaterfallItems: [WaterfallItem] = [
+        .init(id: "wf-0", title: "#1 卡片 (110pt)", height: 110, hex: 0x3B82F6),
+        .init(id: "wf-1", title: "#2 卡片 (76pt)", height: 76, hex: 0x8B5CF6),
+        .init(id: "wf-2", title: "#3 卡片 (138pt)", height: 138, hex: 0x10B981),
+        .init(id: "wf-3", title: "#4 卡片 (92pt)", height: 92, hex: 0xF59E0B),
+        .init(id: "wf-4", title: "#5 卡片 (124pt)", height: 124, hex: 0xEC4899),
+        .init(id: "wf-5", title: "#6 卡片 (84pt)", height: 84, hex: 0x06B6D4),
+        .init(id: "wf-6", title: "#7 卡片 (104pt)", height: 104, hex: 0x6366F1),
+        .init(id: "wf-7", title: "#8 卡片 (146pt)", height: 146, hex: 0x14B8A6),
+    ]
+
+    private var flowItems = defaultFlowItems
+    private var waterfallItems = defaultWaterfallItems
+    private var addedCounter = 0
+
+    private lazy var modeSegment = makeSegment(["FlowLayout", "Waterfall (2列)", "Waterfall (3列)", "Waterfall (4列)"], action: #selector(relayout))
+    private lazy var alignSegment = makeSegment(["顶对齐", "居中", "底对齐"], selected: 1, action: #selector(relayout))
+    private lazy var widthLabel = NSTextField(labelWithString: "宽度: 560 pt")
+    private lazy var widthSlider = makeSlider(value: 560, min: 260, max: 820, action: #selector(relayout))
+    private lazy var spacingLabel = NSTextField(labelWithString: "间距: 10 pt")
+    private lazy var spacingSlider = makeSlider(value: 10, min: 4, max: 24, action: #selector(relayout))
+    private lazy var addItemButton = makeButton("+ 添加项", action: #selector(addItem))
+    private lazy var resetButton = makeButton("重置", action: #selector(resetItems))
+    private lazy var wireframeToggle = makeCheckbox("线框", action: #selector(relayout))
+
+    override func makeToolbarControls() -> [NSView] {
+        [modeSegment, alignSegment, widthLabel, widthSlider, spacingLabel, spacingSlider, addItemButton, resetButton, wireframeToggle]
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
         relayout()
     }
 
-    static func makeFlow(
-        width: CGFloat,
-        spacing: CGFloat,
-        alignment: VerticalAlignment,
-        items: [(String, CGFloat, CGFloat, UInt32)] = defaultTags
-    ) -> LayoutResult {
-        DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 12, tag: "FlowCard") {
-            FlowLayout(horizontalSpacing: spacing, verticalSpacing: spacing, rowAlignment: alignment) {
-                for (title, w, h, hex) in items {
-                    DemoBox(width: w, height: h, title: title, fill: hex, cornerRadius: h / 2)
-                }
-            }
-            .padding(16)
-        }
-        .layout(in: .fixed(width: width))
-    }
-
-    static func makeWaterfall(
-        width: CGFloat,
-        columns: Int,
-        spacing: CGFloat,
-        items: [(String, CGFloat, UInt32)] = defaultWaterfall
-    ) -> LayoutResult {
-        DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 12, tag: "WaterfallCard") {
-            WaterfallLayout(columns: columns, columnSpacing: spacing, rowSpacing: spacing) {
-                for (title, h, hex) in items {
-                    DemoBox(height: h, title: title, fill: hex, cornerRadius: 10)
-                }
-            }
-            .padding(16)
-        }
-        .layout(in: .fixed(width: width))
-    }
-
     @objc private func addItem() {
-        let palette: [UInt32] = [0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4, 0xEF4444]
-        if modeControl.selectedSegment == 0 {
-            let idx = tags.count + 1
-            tags.append(("Tag #\(idx)", CGFloat(70 + (idx * 23) % 70), CGFloat(26 + (idx % 3) * 6), palette[idx % palette.count]))
+        addedCounter += 1
+        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        let color = palette[addedCounter % palette.count]
+        if modeSegment.selectedSegment == 0 {
+            let h = CGFloat(26 + (addedCounter % 3) * 5)
+            flowItems.append(.init(id: "dyn-\(addedCounter)", title: "动态标签 #\(addedCounter)", height: h, hex: color))
         } else {
-            let idx = waterfallItems.count + 1
-            waterfallItems.append(("#\(idx) 动态卡片", CGFloat(64 + (idx * 29) % 90), palette[idx % palette.count]))
+            let h = CGFloat(78 + (addedCounter * 23) % 76)
+            let num = waterfallItems.count + 1
+            waterfallItems.append(.init(id: "wf-dyn-\(addedCounter)", title: "#\(num) 新增 (\(Int(h))pt)", height: h, hex: color))
         }
         relayout()
     }
 
     @objc private func resetItems() {
-        tags = Self.defaultTags
-        waterfallItems = Self.defaultWaterfall
+        flowItems = Self.defaultFlowItems
+        waterfallItems = Self.defaultWaterfallItems
+        addedCounter = 0
         relayout()
     }
 
     @objc private func relayout() {
-        let width = CGFloat(widthSlider.doubleValue.rounded())
-        let spacing = CGFloat(spacingSlider.doubleValue.rounded())
-        widthLabel.stringValue = "宽: \(Int(width))pt"
-        spacingLabel.stringValue = "间距: \(Int(spacing))pt"
-        let isWaterfall = modeControl.selectedSegment == 1
-        colsControl.isEnabled = isWaterfall
-        alignControl.isEnabled = !isWaterfall
-        canvas.showWireframe = wireframeToggle.state == .on
+        let width = CGFloat(Int(widthSlider.doubleValue))
+        let spacing = CGFloat(Int(spacingSlider.doubleValue))
+        let alignment: VerticalAlignment = [.top, .center, .bottom][alignSegment.selectedSegment]
+        widthLabel.stringValue = "宽度: \(Int(width)) pt"
+        spacingLabel.stringValue = "间距: \(Int(spacing)) pt"
+        alignSegment.isEnabled = modeSegment.selectedSegment == 0
+
+        let mode = modeSegment.selectedSegment
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let result: LayoutResult
+        if mode == 0 {
+            let view = Self.makeFlowView(items: flowItems, spacing: spacing, alignment: alignment)
+            result = canvas.render(view, in: .fixed(width: width))
+        } else {
+            let columns = mode + 1
+            let view = Self.makeWaterfallView(items: waterfallItems, columns: columns, spacing: spacing)
+            result = canvas.render(view, in: .fixed(width: width))
+        }
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+
         canvas.guideWidth = width
-        canvas.drawOrigin = CGPoint(x: 4, y: 18)
-
-        let columns = colsControl.selectedSegment + 2
-        let align: VerticalAlignment = [.top, .center, .bottom][alignControl.selectedSegment]
-        let start = CFAbsoluteTimeGetCurrent()
-        let result = isWaterfall
-            ? Self.makeWaterfall(width: width, columns: columns, spacing: spacing, items: waterfallItems)
-            : Self.makeFlow(width: width, spacing: spacing, alignment: align, items: tags)
-        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
-
-        canvas.layoutResult = result
-        let count = isWaterfall ? waterfallItems.count : tags.count
+        canvas.showWireframe = wireframeToggle.state == .on
         statusLabel.stringValue = String(
-            format: "模式: %@  |  元素: %d 个  |  总尺寸: %.1f × %.1f pt  |  耗时: %.3f ms",
-            isWaterfall ? "WaterfallLayout (\(columns) 列)" : "FlowLayout",
-            count, result.frame.width, result.frame.height, ms
+            format: "%@  |  尺寸: %.1f × %.1f pt  |  挂载视图: %d  |  耗时: %.3f ms",
+            mode == 0 ? "FlowLayout (\(flowItems.count) 项)" : "WaterfallLayout (\(mode + 1)列, \(waterfallItems.count) 项)",
+            result.frame.width, result.frame.height, canvas.mountedSubviewCount, ms
         )
-        view.needsLayout = true
+    }
+
+    private nonisolated static func makeFlowView(
+        items: [FlowItem],
+        spacing: CGFloat,
+        alignment: VerticalAlignment
+    ) -> some View & Sendable {
+        FlowLayout(horizontalSpacing: spacing, verticalSpacing: spacing, rowAlignment: alignment) {
+            for item in items {
+                Text(item.title, fontSize: 12, maxLines: 1, color: 0xFFFFFF)
+                    .padding(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+                    .size(height: item.height)
+                    .background(item.hex, cornerRadius: item.height / 2)
+                    .viewID(item.id)
+            }
+        }
+        .padding(14)
+        .background(0xFFFFFF, cornerRadius: 12, border: 0xCBD5E1)
+    }
+
+    private nonisolated static func makeWaterfallView(
+        items: [WaterfallItem],
+        columns: Int,
+        spacing: CGFloat
+    ) -> some View & Sendable {
+        WaterfallLayout(columns: columns, columnSpacing: spacing, rowSpacing: spacing) {
+            for item in items {
+                VStack(spacing: 4) {
+                    Text(item.title, fontSize: 12, maxLines: 1, color: 0xFFFFFF)
+                    Spacer()
+                }
+                .padding(10)
+                .size(height: item.height)
+                .background(item.hex, cornerRadius: 10)
+                .viewID(item.id)
+            }
+        }
+        .padding(14)
+        .background(0xFFFFFF, cornerRadius: 12, border: 0xCBD5E1)
+    }
+
+    nonisolated static func makeFlow(width: CGFloat, spacing: CGFloat = 10, alignment: VerticalAlignment = .center) -> LayoutResult {
+        makeFlowView(items: defaultFlowItems, spacing: spacing, alignment: alignment).layout(in: .fixed(width: width))
+    }
+
+    nonisolated static func makeWaterfall(width: CGFloat, columns: Int, spacing: CGFloat = 12) -> LayoutResult {
+        makeWaterfallView(items: defaultWaterfallItems, columns: columns, spacing: spacing).layout(in: .fixed(width: width))
     }
 }
 
-// MARK: - 场景 3：万级动态列表（HeightIndex B-Tree + ScrollAnchorResolver + LazyList）
+// MARK: - 场景 3：万级 LazyList（HeightIndex + ScrollAnchor + ViewReusePool 虚拟化挂载）
 
-struct DemoFeedRow: Sendable {
+private struct DemoFeedRow: Sendable {
     let id: Int
     let title: String
-    var baseHeight: CGFloat
+    let baseHeight: CGFloat
     var expanded: Bool = false
     let accent: UInt32
 
     var height: CGFloat { expanded ? baseHeight + 56 : baseHeight }
+}
+
+private struct LazyFeedRowView: View, Sendable {
+    let row: DemoFeedRow
+
+    var body: some View {
+        HStack(spacing: 12, alignment: .center) {
+            DemoAvatarView(text: "#\(row.id % 100)", fill: row.accent, size: 32)
+            VStack(spacing: 4) {
+                Text(row.title, fontSize: 13, maxLines: 1, color: 0x0F172A)
+                if row.expanded {
+                    Text("已原地展开 (+56pt) — HeightIndex B-Tree O(log N) 回填，ViewReusePool 零新建复用。", fontSize: 11.5, maxLines: 2, color: 0x475569)
+                }
+            }
+            .weight(1)
+            Text(row.expanded ? "收起" : "\(Int(row.height))pt", fontSize: 11, maxLines: 1, color: row.accent)
+                .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+                .background(0xF8FAFC, cornerRadius: 6, border: 0xE2E8F0)
+        }
+        .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+        .size(height: row.height)
+        .background(row.expanded ? 0xEFF6FF : 0xFFFFFF, cornerRadius: 10, border: row.expanded ? row.accent : 0xE2E8F0)
+    }
+}
+
+/// 轻量桥接：把带稳定 ViewID 的声明式 View 嵌入 LazyList 虚拟化容器。
+private struct ViewRowLayout<V: View & Sendable>: Layout, Sendable {
+    let view: V
+    let id: ViewID
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        view.layout(in: constraints, rootID: id)
+    }
 }
 
 @MainActor
@@ -230,311 +348,271 @@ final class LazyListDemoViewController: DemoPageViewController {
     private var rows: [DemoFeedRow] = []
     private var heightIndex = HeightIndex(spacing: 8)
     private var nextID = 10_000
-    private var lastAnchorNote: String = "点击任意行可原地展开/收起高度"
+    private var lastCompensationNote = "点击任意行可原地展开/收起高度"
+    private var visibleRowIndices: [Int] = []
+    private let listReusePool = ViewReusePool(maxPerReuseID: 128)
+
     private let scrollView = NSScrollView()
+    private let listMountView = LayoutMountView()
+    private lazy var insertTopButton = makeButton("顶部插入 (锚点防抖)", action: #selector(insertAtTop))
+    private lazy var growAboveButton = makeButton("上方某行 +80pt", action: #selector(growItemAbove))
+    private lazy var jumpMidButton = makeButton("跳到第 5,000 条", action: #selector(jumpToMiddle))
+    private lazy var jumpTopButton = makeButton("回到顶部", action: #selector(jumpToTop))
     private lazy var wireframeToggle = makeCheckbox("线框", action: #selector(toggleWireframe))
 
+    override var showInspectorBar: Bool { false }
+
     override func makeToolbarControls() -> [NSView] {
-        [
-            makeButton("顶部插入 (+90pt)", action: #selector(insertAtTop)),
-            makeButton("上方涨高 (+60pt)", action: #selector(expandItemAboveViewport)),
-            makeButton("跳到第 5,000 条", action: #selector(jumpToMiddle)),
-            makeButton("回到顶部", action: #selector(jumpToTop)),
-            wireframeToggle,
-        ]
+        [insertTopButton, growAboveButton, jumpMidButton, jumpTopButton, wireframeToggle]
     }
 
     override func loadView() {
-        let palette: [UInt32] = [0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
         rows = (0..<10_000).map { i in
             let h = CGFloat(54 + (i % 5) * 16)
-            return DemoFeedRow(id: i, title: "Feed #\(i) — 不等高动态卡片 (点击展开)", baseHeight: h, accent: palette[i % palette.count])
+            return DemoFeedRow(id: i, title: "Feed #\(i) — 万级虚拟化 View 卡片", baseHeight: h, accent: palette[i % palette.count])
         }
         heightIndex = HeightIndex(heights: rows.map(\.height), spacing: 8)
 
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = nsColor(0xF1F5F9)
-        scrollView.borderType = .bezelBorder
+        scrollView.backgroundColor = nsColor(0xF8FAFC)
         scrollView.contentView.postsBoundsChangedNotifications = true
-        scrollView.documentView = canvas
+        scrollView.documentView = listMountView
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleListClick(_:)))
+        listMountView.addGestureRecognizer(click)
         bodyView = scrollView
 
         super.loadView()
 
-        canvas.onNodeClick = { [weak self] node in
-            guard let self, let tag = node.tag, tag.hasPrefix("row:"), let idx = Int(tag.dropFirst(4)) else { return }
-            guard idx >= 0, idx < self.rows.count else { return }
-            self.rows[idx].expanded.toggle()
-            let newH = self.rows[idx].height
-            self.heightIndex.update(at: idx, height: newH)
-            self.lastAnchorNote = "已更新 #\(idx) 高度 -> \(Int(newH))pt (B-Tree O(log N))"
-            self.refreshVisibleLayout()
-        }
-
         NotificationCenter.default.addObserver(
-            self, selector: #selector(handleScroll), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+            self, selector: #selector(viewportDidChange),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        refreshVisibleLayout()
+        renderVisibleViewport()
     }
 
-    @objc private func handleScroll() { refreshVisibleLayout() }
+    @objc private func viewportDidChange() { renderVisibleViewport() }
 
     @objc private func toggleWireframe() {
-        canvas.showWireframe = wireframeToggle.state == .on
+        applyWireframeBorders(to: listMountView, enabled: wireframeToggle.state == .on)
+    }
+
+    @objc private func handleListClick(_ recognizer: NSClickGestureRecognizer) {
+        let pt = recognizer.location(in: listMountView)
+        guard let idx = heightIndex.index(atOffset: pt.y), rows.indices.contains(idx) else { return }
+        rows[idx].expanded.toggle()
+        heightIndex.update(at: idx, height: rows[idx].height)
+        lastCompensationNote = "已\(rows[idx].expanded ? "展开" : "收起")行 #\(rows[idx].id) (高 \(Int(rows[idx].height))pt)"
+        renderVisibleViewport()
+    }
+
+    private func mutateKeepingAnchor(note: String, _ mutation: (Int) -> Void) {
+        let currentY = scrollView.contentView.bounds.minY
+        let anchor = ScrollAnchorResolver.captureAnchor(contentOffsetY: currentY, index: heightIndex) { rows[$0].id }
+        let firstVisible = heightIndex.index(atOffset: currentY) ?? 0
+
+        mutation(firstVisible)
+
+        if let anchor, let newY = ScrollAnchorResolver.compensatedOffsetY(
+            for: anchor, newIndex: heightIndex, indexForID: { id in rows.firstIndex { $0.id == id } }
+        ) {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: newY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            lastCompensationNote = "\(note)（锚点补偿 +\(Int(newY - currentY)) pt）"
+        } else {
+            lastCompensationNote = note
+        }
+        renderVisibleViewport()
     }
 
     @objc private func insertAtTop() {
-        let currentY = scrollView.contentView.bounds.origin.y
-        mutateKeepingAnchor(onlyWhenScrolled: currentY > 10, label: "顶部插入") {
-            let row = DemoFeedRow(id: nextID, title: "[新插入] 顶部动态 #\(nextID) (点击展开)", baseHeight: 90, accent: 0xEF4444)
+        mutateKeepingAnchor(note: "顶部已插入") { _ in
+            let newRow = DemoFeedRow(id: nextID, title: "新插入 #\(nextID) — 锚点零跳动", baseHeight: 72, accent: 0xEF4444)
             nextID += 1
-            rows.insert(row, at: 0)
-            heightIndex.insert(row.height, at: 0)
+            rows.insert(newRow, at: 0)
+            heightIndex.insert(newRow.height, at: 0)
         }
     }
 
-    @objc private func expandItemAboveViewport() {
-        let currentY = scrollView.contentView.bounds.origin.y
-        guard let firstVisible = heightIndex.index(atOffset: max(0, currentY)), firstVisible > 0 else {
-            jumpToMiddle()
-            return
-        }
-        mutateKeepingAnchor(label: "上方 #\(firstVisible - 1) 涨高") {
-            let target = firstVisible - 1
-            rows[target].baseHeight += 60
-            heightIndex.update(at: target, height: rows[target].height)
+    @objc private func growItemAbove() {
+        mutateKeepingAnchor(note: "上方行已涨高") { firstVisible in
+            let target = max(0, firstVisible - 2)
+            let newH = heightIndex.height(at: target) + 80
+            heightIndex.update(at: target, height: newH)
+            let old = rows[target]
+            rows[target] = DemoFeedRow(id: old.id, title: "Feed #\(old.id) [已涨高至 \(Int(newH))pt]", baseHeight: newH, accent: 0x0EA5E9)
         }
     }
 
     @objc private func jumpToMiddle() {
-        let y = heightIndex.offset(at: min(5_000, max(0, rows.count - 1)))
-        scrollView.contentView.scroll(to: CGPoint(x: 0, y: y))
+        let targetY = heightIndex.offset(at: min(5_000, max(0, rows.count - 1)))
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: targetY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        lastAnchorNote = "已定位至 #5000 (offsetY = \(Int(y))pt)"
-        refreshVisibleLayout()
+        lastCompensationNote = "已通过 B-Tree O(log N) 定位至第 5,000 条"
+        renderVisibleViewport()
     }
 
     @objc private func jumpToTop() {
         scrollView.contentView.scroll(to: .zero)
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        lastAnchorNote = "已回到顶部"
-        refreshVisibleLayout()
+        lastCompensationNote = "已回到顶部"
+        renderVisibleViewport()
     }
 
-    private func mutateKeepingAnchor(onlyWhenScrolled shouldCompensate: Bool = true, label: String, _ mutate: () -> Void) {
-        let currentY = scrollView.contentView.bounds.origin.y
-        let anchor = ScrollAnchorResolver.captureAnchor(contentOffsetY: currentY, index: heightIndex) { rows[$0].id }
-        mutate()
-        refreshVisibleLayout()
-
-        if shouldCompensate, let anchor,
-           let newY = ScrollAnchorResolver.compensatedOffsetY(for: anchor, newIndex: heightIndex, indexForID: { id in rows.firstIndex { $0.id == id } })
-        {
-            let delta = newY - currentY
-            scrollView.contentView.scroll(to: CGPoint(x: 0, y: newY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-            lastAnchorNote = "\(label): 锚点补偿 +\(Int(delta))pt，视口零跳动"
-            refreshVisibleLayout()
-        } else {
-            lastAnchorNote = "\(label): 已完成"
-            refreshVisibleLayout()
-        }
-    }
-
-    private func refreshVisibleLayout() {
-        let visibleRect = scrollView.contentView.bounds
+    private func renderVisibleViewport() {
+        let clipRect = scrollView.contentView.bounds
         let width = max(240, scrollView.contentSize.width)
         let totalH = heightIndex.totalHeight + 24
-        if abs(canvas.frame.width - width) > 0.5 || abs(canvas.frame.height - totalH) > 0.5 {
-            canvas.frame = CGRect(x: 0, y: 0, width: width, height: totalH)
+        if abs(listMountView.frame.width - width) > 0.5 || abs(listMountView.frame.height - totalH) > 0.5 {
+            listMountView.frame = CGRect(x: 0, y: 0, width: width, height: totalH)
         }
 
-        let viewportLower = max(0, visibleRect.minY - 12)
-        let viewportUpper = max(viewportLower, visibleRect.maxY - 12)
-        let snapshotRows = rows
-
-        let start = CFAbsoluteTimeGetCurrent()
-        let list = LazyList(heightIndex: heightIndex, viewport: viewportLower...viewportUpper, overscan: 120) { idx in
-            let row = snapshotRows[idx]
-            return DemoCard(
-                fill: row.expanded ? 0xEFF6FF : 0xFFFFFF,
-                border: row.expanded ? 0x93C5FD : 0xCBD5E1,
-                cornerRadius: 10,
-                shadow: false,
-                tag: "row:\(idx)"
-            ) {
-                HStack(spacing: 12, alignment: .center) {
-                    DemoBox(width: 6, height: max(20, row.height - 20), fill: row.accent, cornerRadius: 3, tag: "row:\(idx)")
-                    VStack(spacing: 4) {
-                        DemoText(row.title, fontSize: 13, maxLines: 1, tag: "row:\(idx)")
-                        if row.expanded {
-                            DemoText("已展开详情 · 当前高度 \(Int(row.height))pt，再次点击可收起并即时回填 B-Tree 索引", fontSize: 11.5, maxLines: 2, color: 0x1D4ED8, tag: "row:\(idx)")
-                        }
-                    }
-                    .weight(1)
-                    DemoBox(width: 62, height: 22, title: "#\(idx) · \(Int(row.height))", fill: 0xF1F5F9, cornerRadius: 6, textColor: 0x475569, tag: "row:\(idx)")
-                }
-                .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-            }
-            .size(height: row.height)
+        let viewport = clipRect.minY...(clipRect.minY + max(200, clipRect.height))
+        let currentRows = rows
+        let lazyList = LazyList(heightIndex: heightIndex, viewport: viewport, overscan: 120) { idx in
+            let row = currentRows[idx]
+            return ViewRowLayout(view: LazyFeedRowView(row: row), id: ViewID.root.child(row.id))
         }
 
-        let result = list.layout(in: .fixed(width: width - 24))
-        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let result = lazyList.layout(in: .fixed(width: max(200, width - 24)))
+        listMountView.render(result, reusePool: listReusePool)
+        applyWireframeBorders(to: listMountView, enabled: wireframeToggle.state == .on)
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
 
-        canvas.drawOrigin = CGPoint(x: 12, y: 12)
-        canvas.layoutResult = result
-        let firstVisible = heightIndex.index(atOffset: viewportLower) ?? 0
+        let visible = heightIndex.visibleRange(in: viewport)
+        visibleRowIndices = Array(visible)
         statusLabel.stringValue = String(
-            format: "总条目: %d  |  仅测量: %d 项  |  首条: #%d  |  耗时: %.3f ms  |  %@",
-            rows.count, result.children.count, firstVisible, ms, lastAnchorNote
+            format: "总数: %d  |  可见: %d..<%d  |  本次仅测: %d 项  |  挂载 NSView: %d  |  耗时: %.3f ms  |  %@",
+            rows.count, visible.lowerBound, visible.upperBound, result.children.count, listMountView.subviews.count, ms, lastCompensationNote
         )
     }
 }
 
-// MARK: - 场景 4：Observation 响应式 + AsyncLayoutScheduler 后台计算
+// MARK: - 场景 4：Observation 响应式 + AsyncReactiveLayoutDriver（声明式 View）
 
 @MainActor
 @Observable
-final class ReactiveDemoState {
-    var containerWidth: CGFloat = 460
+final class ReactiveCardState {
     var expanded: Bool = false
-    var itemCount: Int = 4
-    var mutationCounter: Int = 0
+    var tagCount: Int = 4
+    var version: Int = 1
+    var mutations: Int = 0
+}
+
+private struct ReactiveCardView: View, Sendable {
+    let version: Int
+    let expanded: Bool
+    let tagCount: Int
+
+    var body: some View {
+        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
+        VStack(spacing: 12) {
+            HStack(spacing: 8, alignment: .center) {
+                Text("响应式声明式 View · v\(version)", fontSize: 15, maxLines: 1, color: 0x0F172A)
+                Spacer()
+                Text(expanded ? "已展开" : "折叠态", fontSize: 11, maxLines: 1, color: 0xFFFFFF)
+                    .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+                    .background(expanded ? 0x10B981 : 0x64748B, cornerRadius: 8)
+            }
+            Text(
+                expanded
+                    ? "状态变更由 Swift Observation 自动追踪，生成不可变 Sendable View 快照交由 AsyncLayoutScheduler 后台求解，主线程由 LayoutMountView 按 ViewID 增量 Diff 挂载。"
+                    : "点击“展开文案”或“连发 20 次变更”体验 Single-Flight 合并取消。",
+                fontSize: 13.5, lineSpacing: 4, color: 0x334155
+            )
+            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                for i in 0..<tagCount {
+                    Text("Tag #\(i + 1)", fontSize: 11.5, maxLines: 1, color: 0xFFFFFF)
+                        .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                        .background(palette[i % palette.count], cornerRadius: 12)
+                        .viewID("tag-\(i)")
+                }
+            }
+        }
+        .padding(16)
+        .background(0xFFFFFF, cornerRadius: 14, border: 0xCBD5E1)
+    }
 }
 
 @MainActor
 final class ReactiveAsyncViewController: DemoPageViewController {
-    private let state = ReactiveDemoState()
+    private let state = ReactiveCardState()
     private var asyncDriver: AsyncReactiveLayoutDriver?
     private var commitCount = 0
 
-    private lazy var widthLabel = NSTextField(labelWithString: "宽: 460pt")
-    private lazy var widthSlider = makeSlider(value: 460, min: 260, max: 720, action: #selector(widthChanged))
-    private lazy var expandToggle = makeCheckbox("展开详情", action: #selector(toggleExpand))
+    private lazy var expandToggle = makeCheckbox("展开文案", action: #selector(toggleExpand))
     private lazy var addTagButton = makeButton("+ 标签", action: #selector(addTag))
     private lazy var removeTagButton = makeButton("- 标签", action: #selector(removeTag))
-    private lazy var burstButton = makeButton("连发 20 次变更 (测合并取消)", action: #selector(triggerBurst))
+    private lazy var burstButton = makeButton("连发 20 次变更 (Single-Flight)", action: #selector(burstMutations))
     private lazy var wireframeToggle = makeCheckbox("线框", action: #selector(toggleWireframe))
 
     override func makeToolbarControls() -> [NSView] {
-        [widthLabel, widthSlider, expandToggle, addTagButton, removeTagButton, burstButton, wireframeToggle]
+        [expandToggle, addTagButton, removeTagButton, burstButton, wireframeToggle]
     }
 
-    override func loadView() {
-        super.loadView()
-        canvas.drawOrigin = CGPoint(x: 4, y: 18)
-        canvas.guideWidth = state.containerWidth
-        let state = self.state
-        asyncDriver = AsyncReactiveLayoutDriver(constraints: .fixed(width: state.containerWidth)) {
-            let expanded = state.expanded
-            let count = state.itemCount
-            let version = state.mutationCounter
-            let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
-
-            DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 14, tag: "AsyncCard") {
-                VStack(spacing: 12) {
-                    HStack(spacing: 8, alignment: .center) {
-                        DemoText("AsyncReactiveLayoutDriver · 状态变更 #\(version)", fontSize: 15, maxLines: 1, tag: "Header")
-                        Spacer()
-                        DemoBox(width: 76, height: 24, title: "后台求解", fill: 0x0EA5E9, cornerRadius: 12, tag: "AsyncBadge")
-                    }
-                    if expanded {
-                        DemoText(
-                            "当前面板由 Swift Observation 自动追踪 @Observable 状态变化，主线程仅构造不可变 Sendable 快照，布局计算通过 AsyncLayoutScheduler 在后台无锁执行并自动取消过期任务。",
-                            fontSize: 13, lineSpacing: 4, color: 0x475569, tag: "DetailText"
-                        )
-                    }
-                    FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        for i in 0..<count {
-                            DemoBox(width: CGFloat(66 + (i % 3) * 18), height: 28, title: "Tag \(i + 1)", fill: palette[i % palette.count], cornerRadius: 8)
-                        }
-                    }
-                }
-                .padding(16)
-            }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        canvas.guideWidth = 460
+        asyncDriver = AsyncReactiveLayoutDriver(constraints: .fixed(width: 460)) { [state] in
+            ReactiveCardView(version: state.version, expanded: state.expanded, tagCount: state.tagCount)
         } onUpdate: { [weak self] result in
             guard let self else { return }
             self.commitCount += 1
-            self.canvas.layoutResult = result
-            let saved = self.state.mutationCounter > 0
-                ? max(0, Int((1.0 - Double(self.commitCount) / Double(self.state.mutationCounter + 1)) * 100))
-                : 0
+            self.canvas.render(result)
+            let saved = max(0, self.state.mutations - self.commitCount)
             self.statusLabel.stringValue = String(
-                format: "状态变更: %d 次  |  后台实际提交: %d 次  |  合并省去: %d%%  |  尺寸: %.1f × %.1f pt",
-                self.state.mutationCounter, self.commitCount, saved, result.frame.width, result.frame.height
+                format: "状态变更: %d 次  |  后台提交: %d 次 (省去 %d 次)  |  挂载视图: %d  |  尺寸: %.1f × %.1f pt",
+                self.state.mutations, self.commitCount, saved, self.canvas.mountedSubviewCount, result.frame.width, result.frame.height
             )
         }
     }
 
-    @objc private func widthChanged() {
-        let w = CGFloat(widthSlider.doubleValue.rounded())
-        widthLabel.stringValue = "宽: \(Int(w))pt"
-        canvas.guideWidth = w
-        state.containerWidth = w
-        state.mutationCounter += 1
-        asyncDriver?.update(constraints: .fixed(width: w))
-        view.needsLayout = true
-    }
+    @objc private func toggleExpand() { state.mutations += 1; state.expanded = expandToggle.state == .on }
+    @objc private func addTag() { state.mutations += 1; state.tagCount = min(14, state.tagCount + 1) }
+    @objc private func removeTag() { state.mutations += 1; state.tagCount = max(1, state.tagCount - 1) }
+    @objc private func toggleWireframe() { canvas.showWireframe = wireframeToggle.state == .on }
 
-    @objc private func toggleExpand() {
-        state.expanded = (expandToggle.state == .on)
-        state.mutationCounter += 1
-    }
-
-    @objc private func addTag() {
-        state.itemCount = min(16, state.itemCount + 1)
-        state.mutationCounter += 1
-    }
-
-    @objc private func removeTag() {
-        state.itemCount = max(1, state.itemCount - 1)
-        state.mutationCounter += 1
-    }
-
-    @objc private func toggleWireframe() {
-        canvas.showWireframe = wireframeToggle.state == .on
-    }
-
-    @objc private func triggerBurst() {
-        for i in 0..<20 {
-            state.mutationCounter += 1
-            state.itemCount = ((state.itemCount + i) % 10) + 2
+    @objc private func burstMutations() {
+        for i in 1...20 {
+            state.mutations += 1
+            state.version += 1
+            state.tagCount = 3 + (i % 7)
         }
         state.expanded.toggle()
         expandToggle.state = state.expanded ? .on : .off
     }
 }
 
-// MARK: - 场景 5：原生 NSView 融合（零 AutoLayout + 条件显隐自动隐藏）
+// MARK: - 场景 5：原生 NSView 零 AutoLayout 融合（Platform/AppKitAdapter 逃生舱）
 
 @MainActor
 final class NativeViewsDemoViewController: DemoPageViewController {
     private let stageView = FlippedView()
     private let cardBox = FlippedView()
+    private let avatarBadge = NSTextField(labelWithString: "NS")
+    private let titleField = NSTextField(labelWithString: "原生 AppKit 视图直连 ViewCompose")
+    private let subtitleField = NSTextField(labelWithString: "零 AutoLayout 约束，适合存量 NSView 渐进迁入")
+    private let vipPill = NSTextField(labelWithString: " PRO ")
+    private let inputField = NSTextField(string: "可直接输入文本，实时触发重新布局")
+    private let notifyLabel = NSTextField(labelWithString: "开启推送提醒")
+    private let notifySwitch = NSSwitch()
+    private let confirmButton = NSButton(title: "提交", target: nil, action: nil)
+    private let resetButton = NSButton(title: "重置", target: nil, action: nil)
 
-    private let badgeView = NSTextField(labelWithString: "LIVE")
-    private let titleField = NSTextField(labelWithString: "原生 AppKit 控件零 AutoLayout 混合编排")
-    private let subtitleField = NSTextField(labelWithString: "以下均为真实可交互的 NSView（输入框 / 开关 / 按钮），直接由 view.applyLayout { ... } 驱动")
-    private let inputField = NSTextField(string: "在这里输入任意文字，试试调整右侧宽度或切换高级选项...")
-    private let featureSwitch = NSSwitch()
-    private let switchLabel = NSTextField(labelWithString: "开启自动隐藏演示")
-    private let advancedNotice = NSTextField(labelWithString: "✓ 高级选项已显示：取消勾选上方「显示高级区」时，applyLayout 会自动将本视图 isHidden = true")
-    private let primaryBtn = NSButton(title: "提交", target: nil, action: nil)
-    private let secondaryBtn = NSButton(title: "重置文本", target: nil, action: nil)
+    private lazy var widthLabel = NSTextField(labelWithString: "卡片宽度: 560 pt")
+    private lazy var widthSlider = makeSlider(value: 560, min: 320, max: 760, action: #selector(relayoutCard))
+    private lazy var showAdvancedToggle = makeCheckbox("显示 PRO 徽章与备注框", on: true, action: #selector(relayoutCard))
+    private lazy var compactToggle = makeCheckbox("紧凑间距", action: #selector(relayoutCard))
 
-    private lazy var widthLabel = NSTextField(labelWithString: "卡片宽: 560pt")
-    private lazy var widthSlider = makeSlider(value: 560, min: 340, max: 820, action: #selector(relayoutNative))
-    private lazy var showAdvancedToggle = makeCheckbox("显示高级区 (自动显隐)", on: true, action: #selector(relayoutNative))
-    private lazy var compactToggle = makeCheckbox("紧凑内边距", action: #selector(relayoutNative))
-
+    private(set) var cardContainerFrame: CGRect = .zero
     override var showInspectorBar: Bool { false }
-    var cardContainerFrame: CGRect { cardBox.frame }
 
     override func makeToolbarControls() -> [NSView] {
         [widthLabel, widthSlider, showAdvancedToggle, compactToggle]
@@ -544,114 +622,109 @@ final class NativeViewsDemoViewController: DemoPageViewController {
         cardBox.wantsLayer = true
         cardBox.layer?.backgroundColor = NSColor.white.cgColor
         cardBox.layer?.cornerRadius = 14
-        cardBox.layer?.borderWidth = 1
         cardBox.layer?.borderColor = nsColor(0xCBD5E1).cgColor
+        cardBox.layer?.borderWidth = 1
 
-        badgeView.font = .systemFont(ofSize: 11, weight: .bold)
-        badgeView.textColor = .white
-        badgeView.alignment = .center
-        badgeView.wantsLayer = true
-        badgeView.layer?.backgroundColor = nsColor(0x10B981).cgColor
-        badgeView.layer?.cornerRadius = 6
+        avatarBadge.alignment = .center
+        avatarBadge.font = .systemFont(ofSize: 15, weight: .bold)
+        avatarBadge.textColor = .white
+        avatarBadge.wantsLayer = true
+        avatarBadge.layer?.backgroundColor = nsColor(0x3B82F6).cgColor
+        avatarBadge.layer?.cornerRadius = 22
 
-        titleField.font = .systemFont(ofSize: 16, weight: .semibold)
+        titleField.font = .systemFont(ofSize: 15, weight: .semibold)
         titleField.textColor = nsColor(0x0F172A)
-
-        subtitleField.font = .systemFont(ofSize: 12.5, weight: .regular)
+        subtitleField.font = .systemFont(ofSize: 12)
         subtitleField.textColor = nsColor(0x64748B)
 
-        advancedNotice.font = .systemFont(ofSize: 12, weight: .medium)
-        advancedNotice.textColor = nsColor(0x1D4ED8)
+        vipPill.font = .systemFont(ofSize: 11, weight: .bold)
+        vipPill.textColor = .white
+        vipPill.wantsLayer = true
+        vipPill.layer?.backgroundColor = nsColor(0xF59E0B).cgColor
+        vipPill.layer?.cornerRadius = 4
 
-        featureSwitch.state = .on
-        featureSwitch.target = self
-        featureSwitch.action = #selector(switchChanged)
+        notifySwitch.state = .on
+        notifySwitch.target = self
+        notifySwitch.action = #selector(relayoutCard)
+        confirmButton.bezelStyle = .rounded
+        confirmButton.target = self
+        confirmButton.action = #selector(onSubmit)
+        resetButton.bezelStyle = .rounded
+        resetButton.target = self
+        resetButton.action = #selector(onReset)
 
-        primaryBtn.bezelStyle = .rounded
-        primaryBtn.keyEquivalent = "\r"
-        primaryBtn.target = self
-        primaryBtn.action = #selector(submitTapped)
-
-        secondaryBtn.bezelStyle = .rounded
-        secondaryBtn.target = self
-        secondaryBtn.action = #selector(resetTapped)
-
-        for v in [badgeView, titleField, subtitleField, inputField, switchLabel, featureSwitch, advancedNotice, secondaryBtn, primaryBtn] {
-            cardBox.addSubview(v)
-        }
+        [avatarBadge, titleField, subtitleField, vipPill, inputField, notifyLabel, notifySwitch, confirmButton, resetButton]
+            .forEach(cardBox.addSubview)
         stageView.addSubview(cardBox)
         bodyView = stageView
-
         super.loadView()
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        layoutNativeCard()
+        relayoutCard()
     }
 
-    @objc private func relayoutNative() {
-        layoutNativeCard()
+    @objc private func onSubmit() {
+        statusLabel.stringValue = "已提交原生表单: “\(inputField.stringValue)” | 推送提醒: \(notifySwitch.state == .on ? "开" : "关")"
     }
 
-    @objc private func switchChanged() {
-        showAdvancedToggle.state = featureSwitch.state
-        layoutNativeCard()
+    @objc private func onReset() {
+        inputField.stringValue = "可直接输入文本，实时触发重新布局"
+        notifySwitch.state = .on
+        showAdvancedToggle.state = .on
+        compactToggle.state = .off
+        relayoutCard()
     }
 
-    @objc private func submitTapped() {
-        statusLabel.stringValue = "已提交输入内容：\"\(inputField.stringValue)\""
-    }
-
-    @objc private func resetTapped() {
-        inputField.stringValue = "在这里输入任意文字，试试调整右侧宽度或切换高级选项..."
-        statusLabel.stringValue = "已重置输入框内容"
-    }
-
-    private func layoutNativeCard() {
-        let width = CGFloat(widthSlider.doubleValue.rounded())
+    @objc private func relayoutCard() {
+        let width = min(CGFloat(Int(widthSlider.doubleValue)), max(320, stageView.bounds.width - 24))
+        widthLabel.stringValue = "卡片宽度: \(Int(width)) pt"
         let showAdvanced = showAdvancedToggle.state == .on
-        let pad: CGFloat = compactToggle.state == .on ? 12 : 20
-        featureSwitch.state = showAdvanced ? .on : .off
-        widthLabel.stringValue = "卡片宽: \(Int(width))pt"
+        let compact = compactToggle.state == .on
+        let spacing: CGFloat = compact ? 8 : 14
+        let pad: CGFloat = compact ? 14 : 20
 
-        let cardHeight: CGFloat = (showAdvanced ? 206 : 174) + (pad - 12) * 2
-        cardBox.frame = CGRect(x: 0, y: 8, width: min(width, max(320, stageView.bounds.width)), height: cardHeight)
-
-        let start = CFAbsoluteTimeGetCurrent()
-        cardBox.applyLayout {
-            VStack(spacing: 12) {
-                HStack(spacing: 10, alignment: .center) {
-                    badgeView.size(width: 44, height: 20)
-                    titleField.weight(1)
-                }
-                HStack {
-                    subtitleField.weight(1)
-                }
-                HStack {
-                    inputField.weight(1).size(height: 26)
-                }
-                HStack(spacing: 10, alignment: .center) {
-                    switchLabel
-                    featureSwitch
-                    Spacer()
-                    secondaryBtn
-                    primaryBtn
-                }
-                if showAdvanced {
-                    HStack {
-                        advancedNotice.weight(1)
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let layout = VStack(spacing: spacing) {
+            HStack(spacing: 12, alignment: .center) {
+                avatarBadge.size(width: 44, height: 44)
+                VStack(spacing: 4) {
+                    HStack(spacing: 6, alignment: .center) {
+                        titleField
+                        if showAdvanced {
+                            vipPill
+                        }
                     }
+                    subtitleField
+                }
+                .weight(1)
+            }
+            if showAdvanced {
+                HStack {
+                    inputField.size(height: 28).weight(1)
                 }
             }
-            .padding(pad)
+            HStack(spacing: 10, alignment: .center) {
+                notifyLabel
+                notifySwitch
+                Spacer()
+                resetButton
+                confirmButton
+            }
         }
-        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        .padding(pad)
+
+        let measured = layout.layout(in: .fixed(width: width))
+        cardContainerFrame = CGRect(x: 12, y: 12, width: measured.frame.width, height: measured.frame.height)
+        cardBox.frame = cardContainerFrame
+        cardBox.applyLayout { layout }
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+
         statusLabel.stringValue = String(
-            format: "原生 NSView 混合布局 | 卡片: %.0f × %.0f pt | 高级区: %@ | 耗时: %.3f ms",
-            cardBox.frame.width, cardBox.frame.height, showAdvanced ? "显示" : "自动隐藏", ms
+            format: "原生 NSView 卡片: %.0f × %.0f pt  |  缺席视图自动隐藏: %@  |  耗时: %.3f ms",
+            cardContainerFrame.width, cardContainerFrame.height, showAdvanced ? "显示" : "已自动隐藏", ms
         )
-        view.needsLayout = true
     }
 }
 #endif

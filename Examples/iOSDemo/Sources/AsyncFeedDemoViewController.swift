@@ -1,5 +1,6 @@
-import ViewCompose
+import Observation
 import UIKit
+import ViewCompose
 
 // MARK: - 数据模型（Sendable，可在后台直接构造 View 并求解）
 
@@ -87,23 +88,63 @@ final class AsyncFeedCell: UITableViewCell {
     }
 }
 
-// MARK: - 场景 2：声明式 View + 后台异步预排 + 跨 Cell 共享 ViewReusePool + HeightIndex + ScrollAnchorResolver
+// MARK: - 场景 2：整页声明式（HUD + HostedView(tableView)）+ 后台异步预排 + 跨 Cell 复用池
 
-final class AsyncFeedDemoViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+@MainActor
+@Observable
+private final class AsyncFeedHUDState {
+    var statusText = "准备后台预排 1,000 条异构卡片..."
+}
+
+final class AsyncFeedDemoViewController: ComposeHostingController, UITableViewDataSource, UITableViewDelegate {
     private struct CacheKey: Hashable, Sendable {
         let id: Int
         let width: Int
     }
 
-    private let tableView = UITableView(frame: .zero, style: .plain)
-    private let hudLabel = UILabel()
+    private let hudState: AsyncFeedHUDState
+    private let tableView: UITableView
     private let resultCache = LayoutResultCache<CacheKey>(capacity: 2048)
-    private let reusePool = ViewReusePool(maxPerReuseID: 64)
+    private let cellReusePool = ViewReusePool(maxPerReuseID: 64)
     private var items: [FeedItem] = []
     private var heightIndex = HeightIndex(spacing: 0)
     private var nextID = 1_000
     private var lastWidth: CGFloat = 0
     private var preheatTask: Task<Void, Never>?
+
+    init() {
+        let hudState = AsyncFeedHUDState()
+        let tableView = UITableView(frame: .zero, style: .plain)
+        self.hudState = hudState
+        self.tableView = tableView
+
+        var onLayoutReady: (@MainActor () -> Void)?
+
+        super.init(
+            scrollable: false,
+            reusePool: ViewReusePool(maxPerReuseID: 32),
+            onCommit: { _ in
+                onLayoutReady?()
+            },
+            synchronousContent: {
+                VStack(spacing: 0) {
+                    HStack(alignment: .center) {
+                        Text(hudState.statusText, fontSize: 11.5, maxLines: 1, color: 0x334155)
+                            .weight(1)
+                    }
+                    .padding(EdgeInsets(horizontal: 12, vertical: 7))
+                    .background(0xE2E8F0)
+
+                    HostedView(tableView)
+                        .weight(1)
+                }
+            }
+        )
+
+        onLayoutReady = { [weak self] in
+            self?.handleTableWidthIfNeeded()
+        }
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -133,43 +174,22 @@ final class AsyncFeedDemoViewController: UIViewController, UITableViewDataSource
         }
         heightIndex = HeightIndex(heights: Array(repeating: 112, count: items.count), spacing: 0)
 
-        hudLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .medium)
-        hudLabel.textColor = uiColor(0x334155)
-        hudLabel.backgroundColor = uiColor(0xE2E8F0)
-        hudLabel.textAlignment = .center
-
         tableView.backgroundColor = .clear
         tableView.separatorStyle = .none
         tableView.register(AsyncFeedCell.self, forCellReuseIdentifier: AsyncFeedCell.reuseID)
         tableView.dataSource = self
         tableView.delegate = self
-
-        view.addSubview(hudLabel)
-        view.addSubview(tableView)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let safe = view.safeAreaInsets
-        view.applyLayout {
-            VStack(spacing: 0) {
-                HStack {
-                    hudLabel.weight(1).size(height: 28)
-                }
-                tableView.weight(1)
-            }
-            .padding(EdgeInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right))
-        }
-
-        let width = tableView.bounds.width
-        if width > 0, abs(width - lastWidth) > 0.5 {
-            lastWidth = width
-            preheatLayouts(forWidth: width)
-        }
     }
 
     deinit {
         preheatTask?.cancel()
+    }
+
+    private func handleTableWidthIfNeeded() {
+        let width = tableView.bounds.width
+        guard width > 0, abs(width - lastWidth) > 0.5 else { return }
+        lastWidth = width
+        preheatLayouts(forWidth: width)
     }
 
     private func layoutResult(for index: Int) -> LayoutResult {
@@ -212,9 +232,9 @@ final class AsyncFeedDemoViewController: UIViewController, UITableViewDataSource
             await MainActor.run { [weak self] in
                 guard let self, !Task.isCancelled else { return }
                 self.heightIndex = HeightIndex(heights: computedHeights, spacing: 0)
-                self.hudLabel.text = String(
+                self.hudState.statusText = String(
                     format: "View 预排 1,000 条: %.1f ms | 缓存: %d | 复用池: %d",
-                    elapsedMs, self.resultCache.count, self.reusePool.totalCount
+                    elapsedMs, self.resultCache.count, self.cellReusePool.totalCount
                 )
                 self.tableView.reloadData()
             }
@@ -245,9 +265,9 @@ final class AsyncFeedDemoViewController: UIViewController, UITableViewDataSource
            let newY = ScrollAnchorResolver.compensatedOffsetY(for: anchor, newIndex: heightIndex, indexForID: { id in items.firstIndex { $0.id == id } })
         {
             tableView.setContentOffset(CGPoint(x: 0, y: newY), animated: false)
-            hudLabel.text = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)，锚点补偿完成"
+            hudState.statusText = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)，锚点补偿完成"
         } else {
-            hudLabel.text = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)"
+            hudState.statusText = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)"
         }
     }
 
@@ -269,7 +289,7 @@ final class AsyncFeedDemoViewController: UIViewController, UITableViewDataSource
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: AsyncFeedCell.reuseID, for: indexPath) as! AsyncFeedCell
         let result = layoutResult(for: indexPath.row)
-        cell.render(result, reusePool: reusePool)
+        cell.render(result, reusePool: cellReusePool)
         return cell
     }
 }

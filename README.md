@@ -9,7 +9,7 @@
   - `Layout/`：`LayoutBuilder`（`@LayoutBuilder`）、`StandardLayouts`（`HStack`/`VStack`/`ZStack`/`Padding`/`Sized`/`FixedSize`/`Weight`/`Spacer`）、`AdvancedLayouts`（`FlowLayout`/`WaterfallLayout`）、`TextLayout`（CoreText 线程安全文本测量与 `TextLayoutCache`）。
   - `View/`：`ViewCore` / `ViewBuilder` / `ViewPrimitives`（与 `Layout` 正交的声明式 `View` 协议、`@ViewBuilder`、`ViewID`、`MountSpec`、`MountLeaf`、`Text`、`ColorView`、`PlatformView`）与 `MountEngine`（按 `ViewID` Diff、维护 Z-Order、支持跨 Cell 共享 `ViewReusePool` 及 UIKit/AppKit `LayoutMountView`）。
   - `Runtime/`：`ListEngine`（`HeightIndex` Order-Statistic B-Tree $O(\log N)$ 增删改查、`ScrollAnchorResolver` 锚点防抖动、`LazyList` 虚拟化）、`AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度与 `LayoutResultCache`）、`ReactiveLayout`（Swift `Observation` 响应式驱动）。
-  - `Platform/`：`UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound`/`.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）。
+  - `Platform/`：`ComposeHostingController`（UIKit/AppKit 纯声明式 VC 宿主）、`UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound`/`.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）。
   - `ViewCompose.swift`：总入口，重新导出 `LayoutCore` 并提供 `visitFrames(origin:scale:_:)` 绝对坐标展开与边缘像素对齐。
 
 ## 设计文档
@@ -20,13 +20,16 @@
 ## 运行 Demo 与测试
 
 ```bash
-# 启动 macOS 交互式可视化 Demo（也可直接用 Xcode 打开根目录 Package.swift 选择 ViewComposeDemoMacOS 运行）
-swift run ViewComposeDemoMacOS
+# 用 Xcode 统一打开核心库 + iOS Demo + macOS Demo（推荐）
+open ViewCompose.xcworkspace
+
+# 命令行启动 macOS 交互式可视化 Demo
+swift run --package-path Examples/macOSDemo ViewComposeDemoMacOS
 
 # 命令行快速冒烟验证
-swift run ViewComposeDemoMacOS --smoke
+swift run --package-path Examples/macOSDemo ViewComposeDemoMacOS --smoke
 
-# 打开 iOS Demo（UIKit + 异步 UITableView + Flow/Waterfall + Observation）
+# 单独打开 iOS Demo 工程
 open Examples/iOSDemo/ViewComposeDemoIOS.xcodeproj
 
 # 运行单元测试

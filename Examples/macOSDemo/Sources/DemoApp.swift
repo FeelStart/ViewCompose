@@ -18,11 +18,11 @@ private final class DemoAppDelegate: NSObject, NSApplicationDelegate {
             defer: false
         )
         window.minSize = NSSize(width: 760, height: 520)
-        window.title = "ViewCompose Demo — Swift 6 极简布局引擎"
+        window.title = "ViewCompose Demo — Swift 6 声明式布局与视图组合引擎"
         window.center()
 
         let tabs: [(String, NSViewController)] = [
-            ("1. 卡片与 Builder", CardPlaygroundViewController()),
+            ("1. View 与 Mount", CardPlaygroundViewController()),
             ("2. Flow & Waterfall", AdvancedLayoutsViewController()),
             ("3. 万级 LazyList", LazyListDemoViewController()),
             ("4. 响应式 + 异步", ReactiveAsyncViewController()),
@@ -63,7 +63,7 @@ private final class DemoAppDelegate: NSObject, NSApplicationDelegate {
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "窗口与场景")
         let titles = [
-            "1. 卡片与 Builder",
+            "1. View 与 Mount",
             "2. Flow & Waterfall",
             "3. 万级 LazyList",
             "4. 响应式 + 异步",
@@ -105,7 +105,9 @@ enum ViewComposeDemoMacOSApp {
     private static func runSmokeCheck() async {
         let card = CardPlaygroundViewController.makeFeedCard(showVIP: true, longText: true, maxLines: 0)
         let cardResult = card.layout(in: .fixed(width: 420))
-        print("[1] FeedCard: \(cardResult.frame.width)x\(cardResult.frame.height)")
+        let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: cardResult.frame.size))
+        mountView.render(cardResult)
+        print("[1] FeedCardView: \(cardResult.frame.width)x\(cardResult.frame.height), mounted=\(mountView.subviews.count)")
 
         let flowResult = AdvancedLayoutsViewController.makeFlow(width: 560, spacing: 10, alignment: .center)
         let waterfallResult = AdvancedLayoutsViewController.makeWaterfall(width: 560, columns: 3, spacing: 12)

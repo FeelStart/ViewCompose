@@ -1,144 +1,214 @@
-import ViewCompose
 import Observation
 import UIKit
+import ViewCompose
+
+// MARK: - 1. 响应式状态（纯 Swift Observation，零 UIKit 依赖）
 
 @MainActor
 @Observable
-final class IOSReactiveState {
-    var expanded: Bool = false
-    var tagCount: Int = 4
-    var mutations: Int = 0
+final class ReactiveShowcaseState {
+    var expanded = true
+    var tagCount = 5
+    var themeIndex = 0
+    var mutations = 0
+    var showWireframe = false
+
+    func toggleExpand() {
+        expanded.toggle()
+        mutations += 1
+    }
+
+    func addTag() {
+        tagCount = min(14, tagCount + 1)
+        mutations += 1
+    }
+
+    func removeTag() {
+        tagCount = max(1, tagCount - 1)
+        mutations += 1
+    }
+
+    func nextTheme() {
+        themeIndex = (themeIndex + 1) % 3
+        mutations += 1
+    }
+
+    func triggerBurst() {
+        for i in 0..<20 {
+            mutations += 1
+            tagCount = ((tagCount + i) % 11) + 2
+        }
+        expanded.toggle()
+    }
+
+    func toggleWireframe() {
+        showWireframe.toggle()
+    }
 }
 
-/// 场景 4：Observation 响应式 + AsyncReactiveLayoutDriver 后台 Single-Flight 求解
-final class ReactiveDemoViewController: UIViewController {
-    private let state = IOSReactiveState()
-    private var asyncDriver: AsyncReactiveLayoutDriver?
-    private var commitCount = 0
-    private var lastWidth: CGFloat = 0
+// MARK: - 2. 纯声明式 View（样式 + 内容 + 交互只写一次，天然 Sendable 后台求解）
 
-    private let expandLabel = UILabel()
-    private let expandSwitch = UISwitch()
-    private let addButton = UIButton(type: .system)
-    private let burstButton = UIButton(type: .system)
-    private let statusLabel = UILabel()
-    private let canvas = IOSCanvasView()
+private struct ActionPill: View, Sendable {
+    let title: String
+    let fill: UInt32
+    let textColor: UInt32
+    let border: UInt32?
+    let action: @MainActor @Sendable () -> Void
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = uiColor(0xF8FAFC)
-
-        expandLabel.text = "展开详情"
-        expandLabel.font = .systemFont(ofSize: 14, weight: .medium)
-        expandSwitch.addTarget(self, action: #selector(toggleExpand), for: .valueChanged)
-
-        var addConfig = UIButton.Configuration.tinted()
-        addConfig.title = "+ 标签"
-        addButton.configuration = addConfig
-        addButton.addTarget(self, action: #selector(addTag), for: .touchUpInside)
-
-        var burstConfig = UIButton.Configuration.filled()
-        burstConfig.title = "连发 20 次变更"
-        burstConfig.baseBackgroundColor = uiColor(0x0EA5E9)
-        burstButton.configuration = burstConfig
-        burstButton.addTarget(self, action: #selector(triggerBurst), for: .touchUpInside)
-
-        statusLabel.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
-        statusLabel.textColor = uiColor(0x334155)
-        statusLabel.numberOfLines = 0
-
-        for v in [expandLabel, expandSwitch, addButton, burstButton, statusLabel, canvas] {
-            view.addSubview(v)
-        }
+    init(
+        _ title: String,
+        fill: UInt32,
+        textColor: UInt32 = 0xFFFFFF,
+        border: UInt32? = nil,
+        action: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.title = title
+        self.fill = fill
+        self.textColor = textColor
+        self.border = border
+        self.action = action
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let safe = view.safeAreaInsets
-        view.applyLayout {
-            VStack(spacing: 12) {
-                HStack(spacing: 10, alignment: .center) {
-                    expandLabel
-                    expandSwitch
+    var body: some View {
+        Text(title, fontSize: 13, maxLines: 1, color: textColor)
+            .padding(EdgeInsets(horizontal: 12, vertical: 8))
+            .background(fill, cornerRadius: 8, border: border)
+            .onTap(action)
+    }
+}
+
+private struct ReactiveShowcasePageView: View, Sendable {
+    let version: Int
+    let expanded: Bool
+    let tagCount: Int
+    let themeIndex: Int
+    let showWireframe: Bool
+    let onToggleExpand: @MainActor @Sendable () -> Void
+    let onAddTag: @MainActor @Sendable () -> Void
+    let onRemoveTag: @MainActor @Sendable () -> Void
+    let onNextTheme: @MainActor @Sendable () -> Void
+    let onBurst: @MainActor @Sendable () -> Void
+    let onToggleWireframe: @MainActor @Sendable () -> Void
+
+    private var accentColor: UInt32 {
+        [0x0EA5E9, 0x8B5CF6, 0x10B981][themeIndex % 3]
+    }
+
+    private var themeName: String {
+        ["晴空蓝", "星云紫", "翡翠绿"][themeIndex % 3]
+    }
+
+    var body: some View {
+        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        VStack(spacing: 14) {
+            // 顶部说明卡：强调零 addSubview / 零 viewDidLayoutSubviews
+            VStack(spacing: 6) {
+                HStack(spacing: 8, alignment: .center) {
+                    Text("ComposeHostingController", fontSize: 16, maxLines: 1, color: 0x0F172A)
                     Spacer()
-                    addButton
-                    burstButton
+                    Text(themeName, fontSize: 11.5, maxLines: 1, color: 0xFFFFFF)
+                        .padding(EdgeInsets(horizontal: 10, vertical: 4))
+                        .background(accentColor, cornerRadius: 10)
                 }
-                HStack {
-                    statusLabel.weight(1)
-                }
-                canvas.weight(1)
+                Text(
+                    "整页零 addSubview、零 viewDidLayoutSubviews、零 applyLayout。按钮通过 .onTap 保持 Sendable，@Observable 状态变更合并后自动在后台 Single-Flight 求解并 Diff 挂载。",
+                    fontSize: 13,
+                    lineSpacing: 3.5,
+                    color: 0x475569
+                )
             }
-            .padding(EdgeInsets(top: safe.top + 12, leading: safe.left + 16, bottom: safe.bottom + 12, trailing: safe.right + 16))
-        }
+            .padding(14)
+            .background(0xFFFFFF, cornerRadius: 14, border: 0xE2E8F0)
 
-        let width = max(240, canvas.bounds.width)
-        if asyncDriver == nil {
-            lastWidth = width
-            setupDriver(width: width)
-        } else if abs(width - lastWidth) > 0.5 {
-            lastWidth = width
-            asyncDriver?.update(constraints: .fixed(width: width))
-        }
-    }
+            // 交互控制栏（全部由 FlowLayout + .onTap 声明式组合）
+            FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                ActionPill(expanded ? "收起说明" : "展开说明", fill: 0xFFFFFF, textColor: 0x0F172A, border: 0xCBD5E1, action: onToggleExpand)
+                ActionPill("+ 标签", fill: 0xFFFFFF, textColor: 0x0F172A, border: 0xCBD5E1, action: onAddTag)
+                ActionPill("- 标签", fill: 0xFFFFFF, textColor: 0x0F172A, border: 0xCBD5E1, action: onRemoveTag)
+                ActionPill("切换主题", fill: 0xFFFFFF, textColor: 0x0F172A, border: 0xCBD5E1, action: onNextTheme)
+                ActionPill("连发 20 次变更", fill: accentColor, action: onBurst)
+                ActionPill(showWireframe ? "关闭线框" : "线框调试", fill: showWireframe ? 0xEF4444 : 0x334155, action: onToggleWireframe)
+            }
 
-    private func setupDriver(width: CGFloat) {
-        let state = self.state
-        asyncDriver = AsyncReactiveLayoutDriver(constraints: .fixed(width: width)) {
-            let expanded = state.expanded
-            let count = state.tagCount
-            let version = state.mutations
-            let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
+            // 动态内容卡片
+            VStack(spacing: 12) {
+                HStack(spacing: 8, alignment: .center) {
+                    Text("状态版本 #\(version)", fontSize: 16, maxLines: 1, color: 0x0F172A)
+                    Spacer()
+                    Text("后台无锁求解", fontSize: 11.5, maxLines: 1, color: 0xFFFFFF)
+                        .padding(EdgeInsets(horizontal: 10, vertical: 4))
+                        .background(accentColor, cornerRadius: 12)
+                }
 
-            DemoCard(fill: 0xFFFFFF, border: 0xCBD5E1, cornerRadius: 14) {
-                VStack(spacing: 12) {
-                    HStack(spacing: 8, alignment: .center) {
-                        DemoText("状态变更 #\(version)", fontSize: 16, maxLines: 1)
-                        Spacer()
-                        DemoBox(width: 74, height: 24, title: "后台求解", fill: 0x0EA5E9, cornerRadius: 12)
-                    }
-            if expanded {
-                        DemoText(
-                            "由 Swift Observation 自动追踪 @Observable 状态变化，主线程仅构造不可变 Sendable 快照，布局计算在后台无锁执行并自动取消过期任务。",
-                            fontSize: 13.5, lineSpacing: 4, color: 0x475569
-                        )
-                    }
-                    FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        for i in 0..<count {
-                            DemoBox(width: CGFloat(66 + (i % 3) * 18), height: 28, title: "Tag \(i + 1)", fill: palette[i % palette.count], cornerRadius: 8)
-                        }
+                if expanded {
+                    Text(
+                        "点击「连发 20 次变更」观察右上角指标：20 次连续状态修改会被 Swift Observation + AsyncLayoutScheduler 合并为 1 次后台求解与主线程提交，且标签增删通过 .viewID 复用池精准回收。",
+                        fontSize: 13.5,
+                        lineSpacing: 4,
+                        color: 0x334155
+                    )
+                }
+
+                FlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                    for i in 0..<tagCount {
+                        Text("Tag \(i + 1)", fontSize: 12.5, maxLines: 1, color: 0xFFFFFF)
+                            .padding(EdgeInsets(horizontal: 12, vertical: 6))
+                            .background(palette[(i + themeIndex) % palette.count], cornerRadius: 8)
+                            .viewID("tag-\(i)")
                     }
                 }
-                .padding(16)
             }
-        } onUpdate: { [weak self] result in
-            guard let self else { return }
-            self.commitCount += 1
-            self.canvas.drawOrigin = CGPoint(x: 0, y: 4)
-            self.canvas.layoutResult = result
-            self.statusLabel.text = String(
-                format: "状态变更: %d 次  |  后台提交: %d 次  |  尺寸: %.0f × %.0f pt",
-                self.state.mutations, self.commitCount, result.frame.width, result.frame.height
-            )
+            .padding(16)
+            .background(0xFFFFFF, cornerRadius: 14, border: 0xCBD5E1)
         }
+        .padding(EdgeInsets(top: 14, leading: 16, bottom: 24, trailing: 16))
     }
+}
 
-    @objc private func toggleExpand() {
-        state.expanded = expandSwitch.isOn
-        state.mutations += 1
-    }
+// MARK: - 3. 纯声明式 VC：直接继承 ComposeHostingController，全类不到 35 行
 
-    @objc private func addTag() {
-        state.tagCount = (state.tagCount % 12) + 1
-        state.mutations += 1
-    }
+final class ReactiveDemoViewController: ComposeHostingController {
+    private let state: ReactiveShowcaseState
+    private let metricsBadge = UILabel()
 
-    @objc private func triggerBurst() {
-        for i in 0..<20 {
-            state.mutations += 1
-            state.tagCount = ((state.tagCount + i) % 10) + 2
-        }
-        state.expanded.toggle()
-        expandSwitch.setOn(state.expanded, animated: true)
+    init() {
+        let state = ReactiveShowcaseState()
+        self.state = state
+
+        var badgeRef: UILabel?
+        var mountRef: LayoutMountView?
+
+        super.init(
+            scrollable: true,
+            reusePool: ViewReusePool(maxPerReuseID: 64),
+            onCommit: { metrics in
+                badgeRef?.text = "变更 \(state.mutations) · 提交 \(metrics.commitCount) · 挂载 \(metrics.mountedCount) · 池 \(metrics.poolCount)"
+                badgeRef?.sizeToFit()
+                if let mountRef {
+                    applyWireframeBorders(to: mountRef, enabled: state.showWireframe)
+                }
+            },
+            content: {
+                ReactiveShowcasePageView(
+                    version: state.mutations,
+                    expanded: state.expanded,
+                    tagCount: state.tagCount,
+                    themeIndex: state.themeIndex,
+                    showWireframe: state.showWireframe,
+                    onToggleExpand: { state.toggleExpand() },
+                    onAddTag: { state.addTag() },
+                    onRemoveTag: { state.removeTag() },
+                    onNextTheme: { state.nextTheme() },
+                    onBurst: { state.triggerBurst() },
+                    onToggleWireframe: { state.toggleWireframe() }
+                )
+            }
+        )
+
+        metricsBadge.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        metricsBadge.textColor = uiColor(0x334155)
+        badgeRef = metricsBadge
+        mountRef = mountView
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: metricsBadge)
     }
 }

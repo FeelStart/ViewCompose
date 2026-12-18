@@ -84,6 +84,7 @@ public final class MountEngine {
         let id: ViewID
         let reuseID: String?
         let view: AnyObject
+        var stateKey: AnyHashableSendable?
         var onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
     }
 
@@ -95,17 +96,19 @@ public final class MountEngine {
     public var mountedCount: Int { mountedOrder.count }
 
     /// 将 `LayoutResult` 中的 `MountSpec` 节点按 `ViewID` Diff 挂载到宿主。
+    /// 传入 `visibleRect` 时仅挂载与视口相交的子树（Incremental Mount），滚出视口的节点自动回收进 `reusePool`。
     public func mount(
         _ result: LayoutResult,
         in host: any MountHost,
         origin: CGPoint = .zero,
         scale: CGFloat = 1,
+        visibleRect: CGRect? = nil,
         reusePool: ViewReusePool? = nil
     ) {
         var desired: [(frame: CGRect, spec: MountSpec)] = []
         var seenIDs = Set<ViewID>()
 
-        result.visitFrames(origin: origin, scale: scale) { rect, payload in
+        result.visitFrames(origin: origin, scale: scale, visibleRect: visibleRect) { rect, payload in
             guard let spec = payload as? MountSpec else { return }
             // 防止同一帧内重复 ViewID 导致悬空引用；仅保留首次出现并做 Debug 断言
             assert(!seenIDs.contains(spec.id), "Duplicate ViewID detected in a single mount pass: \(spec.id)")
@@ -143,12 +146,20 @@ public final class MountEngine {
         for (zIndex, item) in desired.enumerated() {
             let spec = item.spec
             let view: AnyObject
+            let shouldUpdate: Bool
             if var existing = nextMountedByID[spec.id] {
                 view = existing.view
+                if let newKey = spec.stateKey, let oldKey = existing.stateKey, newKey == oldKey {
+                    shouldUpdate = false
+                } else {
+                    shouldUpdate = true
+                }
+                existing.stateKey = spec.stateKey
                 existing.onRecycle = spec.onRecycle
                 nextMountedByID[spec.id] = existing
                 host.mountMove(view, to: zIndex)
             } else {
+                shouldUpdate = true
                 if let reuseID = spec.reuseID, let reusePool {
                     view = reusePool.dequeue(reuseID: reuseID, make: spec.make)
                 } else {
@@ -158,12 +169,15 @@ public final class MountEngine {
                     id: spec.id,
                     reuseID: spec.reuseID,
                     view: view,
+                    stateKey: spec.stateKey,
                     onRecycle: spec.onRecycle
                 )
                 host.mountInsert(view, at: zIndex)
             }
             host.mountApplyFrame(item.frame, to: view)
-            spec.update(view, spec.artifact)
+            if shouldUpdate {
+                spec.update(view, spec.artifact)
+            }
             nextOrder.append(spec.id)
         }
 
@@ -204,11 +218,19 @@ public final class LayoutMountView: UIView, MountHost {
         _ result: LayoutResult,
         origin: CGPoint = .zero,
         scale: CGFloat? = nil,
+        visibleRect: CGRect? = nil,
         reusePool: ViewReusePool? = nil
     ) {
         lastPool = reusePool
         let resolvedScale = scale ?? max(1, traitCollection.displayScale)
-        engine.mount(result, in: self, origin: origin, scale: resolvedScale, reusePool: reusePool)
+        engine.mount(
+            result,
+            in: self,
+            origin: origin,
+            scale: resolvedScale,
+            visibleRect: visibleRect,
+            reusePool: reusePool
+        )
     }
 
     /// 直接在当前 bounds 下求解并挂载声明式 `View`
@@ -269,11 +291,19 @@ public final class LayoutMountView: NSView, MountHost {
         _ result: LayoutResult,
         origin: CGPoint = .zero,
         scale: CGFloat? = nil,
+        visibleRect: CGRect? = nil,
         reusePool: ViewReusePool? = nil
     ) {
         lastPool = reusePool
         let resolvedScale = scale ?? max(1, window?.backingScaleFactor ?? 2)
-        engine.mount(result, in: self, origin: origin, scale: resolvedScale, reusePool: reusePool)
+        engine.mount(
+            result,
+            in: self,
+            origin: origin,
+            scale: resolvedScale,
+            visibleRect: visibleRect,
+            reusePool: reusePool
+        )
     }
 
     public func render<V: View>(

@@ -216,6 +216,106 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
         preheat(around: 0, count: 16)
     }
 
+    /// 声明式增量差分更新（类 Android `AsyncListDiffer` / `DiffUtil`）：
+    /// 通过 `CollectionDifference` 增量维护 `HeightIndex` B-Tree，仅失效变更/移除行的 LRU 缓存，
+    /// 并对屏幕内 revision 变化的行走原地 `ViewID` Diff 刷新。
+    public func applyItems(
+        _ newItems: [Item],
+        estimatedHeight: ((Item) -> CGFloat)? = nil,
+        animated: Bool = false
+    ) {
+        preheatTask?.cancel()
+        preheatTask = nil
+
+        let oldItems = items
+        let oldIDs = oldItems.map(idProvider)
+        let newIDs = newItems.map(idProvider)
+        let diff = newIDs.difference(from: oldIDs)
+
+        let width = max(240, bounds.width)
+        let bucket = widthBucket(for: width)
+
+        var oldRevisionByID: [ID: Int] = [:]
+        oldRevisionByID.reserveCapacity(oldItems.count)
+        for item in oldItems {
+            oldRevisionByID[idProvider(item)] = revisionProvider(item)
+        }
+
+        var removedOffsets: [Int] = []
+        var insertedOffsets: [Int] = []
+        for change in diff {
+            switch change {
+            case .remove(let offset, let id, _):
+                removedOffsets.append(offset)
+                if let rev = oldRevisionByID[id] {
+                    resultCache.remove(CacheKey(id: id, revision: rev, widthBucket: bucket))
+                }
+            case .insert(let offset, _, _):
+                insertedOffsets.append(offset)
+            }
+        }
+
+        // 增量维护 HeightIndex（保留未变更行的已实测高度）
+        for offset in removedOffsets.sorted(by: >) {
+            heightIndex.remove(at: offset)
+        }
+        for offset in insertedOffsets.sorted(by: <) {
+            let est = estimatedHeight?(newItems[offset]) ?? defaultEstimatedHeight
+            heightIndex.insert(est, at: offset)
+        }
+
+        items = newItems
+
+        // 失效同 ID 但 revision 变化行的旧缓存
+        var changedRows: [Int] = []
+        for (row, item) in newItems.enumerated() {
+            let id = idProvider(item)
+            let newRev = revisionProvider(item)
+            if let oldRev = oldRevisionByID[id], oldRev != newRev {
+                resultCache.remove(CacheKey(id: id, revision: oldRev, widthBucket: bucket))
+                changedRows.append(row)
+            }
+        }
+
+        let applyStructural = {
+            if !removedOffsets.isEmpty || !insertedOffsets.isEmpty {
+                self.performBatchUpdates {
+                    if !removedOffsets.isEmpty {
+                        self.deleteRows(at: removedOffsets.map { IndexPath(row: $0, section: 0) }, with: animated ? .automatic : .none)
+                    }
+                    if !insertedOffsets.isEmpty {
+                        self.insertRows(at: insertedOffsets.map { IndexPath(row: $0, section: 0) }, with: animated ? .automatic : .none)
+                    }
+                }
+            }
+        }
+
+        if animated {
+            applyStructural()
+        } else {
+            UIView.performWithoutAnimation(applyStructural)
+        }
+
+        // 对屏幕上可见且 revision 变化的行原地 ViewID Diff 刷新
+        var needsHeightSync = false
+        for row in changedRows {
+            let oldH = heightIndex.height(at: row)
+            let result = resolvedLayout(forRow: row)
+            if let cell = cellForRow(at: IndexPath(row: row, section: 0)) as? _ComposeTableCell {
+                cell.render(result, reusePool: reusePool)
+            }
+            if abs(result.frame.height - oldH) > 0.5 {
+                needsHeightSync = true
+            }
+        }
+        if needsHeightSync {
+            UIView.performWithoutAnimation {
+                beginUpdates()
+                endUpdates()
+            }
+        }
+    }
+
     /// 在顶部插入新条目，并自动通过 `ScrollAnchorResolver` 补偿 `contentOffset.y` 消除视觉跳动。
     public func insertAtTopKeepingAnchor(_ newItems: [Item]) {
         guard !newItems.isEmpty else { return }

@@ -43,16 +43,39 @@ public enum VerticalAlignment: Hashable, Sendable {
     case top
     case center
     case bottom
-    /// 沿垂直方向拉伸子节点以填满容器可用高度（当容器 maxHeight 有限时生效）
+    /// 沿垂直方向拉伸子节点以填满容器可用高度（当容器为紧约束时生效）
     case fill
+    /// 按文本首行基线对齐（自动提取 `TextLayoutArtifact.firstBaseline`，非文本节点按底边对齐）
+    case firstBaseline
 
     func offset(childHeight: CGFloat, containerHeight: CGFloat) -> CGFloat {
         switch self {
-        case .top, .fill: 0
+        case .top, .fill, .firstBaseline: 0
         case .center: (containerHeight - childHeight) / 2
         case .bottom: containerHeight - childHeight
         }
     }
+}
+
+/// 提取布局结果的首行基线偏移（相对于自身顶部）；递归穿透修饰容器，便于 `Text(...).padding(...)` 参与基线对齐。
+func _resolveFirstBaseline(of result: LayoutResult) -> CGFloat? {
+    #if canImport(CoreText)
+    if let artifact = result.payload as? TextLayoutArtifact, let baseline = artifact.firstBaseline {
+        return baseline
+    }
+    if let spec = result.payload as? MountSpec,
+       let artifact = spec.artifact as? TextLayoutArtifact,
+       let baseline = artifact.firstBaseline
+    {
+        return baseline
+    }
+    #endif
+    for child in result.children {
+        if let childBaseline = _resolveFirstBaseline(of: child) {
+            return child.frame.minY + childBaseline
+        }
+    }
+    return nil
 }
 
 public struct Alignment: Hashable, Sendable {
@@ -406,17 +429,51 @@ extension HStack: Layout where Content: Layout {
             }
         }
 
-        let finalSize = constraints.constrain(CGSize(width: totalWidth, height: maxH))
+        let finalSize: CGSize
         var placed: [LayoutResult] = []
         placed.reserveCapacity(count)
-        var x: CGFloat = 0
-        for item in results {
-            guard var r = item else { continue }
-            if !placed.isEmpty { x += spacing }
-            let y = alignment.offset(childHeight: r.frame.height, containerHeight: finalSize.height)
-            r.frame.origin = CGPoint(x: x, y: y)
-            x += r.frame.width
-            placed.append(r)
+
+        if alignment == .firstBaseline {
+            var baselines: [CGFloat] = []
+            baselines.reserveCapacity(count)
+            var maxBaseline: CGFloat = 0
+            for item in results {
+                guard let r = item else { continue }
+                let b = _resolveFirstBaseline(of: r) ?? r.frame.height
+                baselines.append(b)
+                maxBaseline = max(maxBaseline, b)
+            }
+            var baselineTotalH = maxH
+            var bIdx = 0
+            for item in results {
+                guard let r = item else { continue }
+                let y = maxBaseline - baselines[bIdx]
+                baselineTotalH = max(baselineTotalH, y + r.frame.height)
+                bIdx += 1
+            }
+            finalSize = constraints.constrain(CGSize(width: totalWidth, height: baselineTotalH))
+            var x: CGFloat = 0
+            bIdx = 0
+            for item in results {
+                guard var r = item else { continue }
+                if !placed.isEmpty { x += spacing }
+                let y = maxBaseline - baselines[bIdx]
+                r.frame.origin = CGPoint(x: x, y: y)
+                x += r.frame.width
+                placed.append(r)
+                bIdx += 1
+            }
+        } else {
+            finalSize = constraints.constrain(CGSize(width: totalWidth, height: maxH))
+            var x: CGFloat = 0
+            for item in results {
+                guard var r = item else { continue }
+                if !placed.isEmpty { x += spacing }
+                let y = alignment.offset(childHeight: r.frame.height, containerHeight: finalSize.height)
+                r.frame.origin = CGPoint(x: x, y: y)
+                x += r.frame.width
+                placed.append(r)
+            }
         }
 
         return LayoutResult(frame: CGRect(origin: .zero, size: finalSize), children: placed)

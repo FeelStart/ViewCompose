@@ -6,6 +6,7 @@ import LayoutCore
 public struct MountLeaf<Measure: Layout>: View, _ViewLowering {
     public var measure: Measure
     public var reuseID: String?
+    public var stateKey: AnyHashableSendable?
     public var make: @MainActor @Sendable () -> AnyObject
     public var update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
     public var onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
@@ -13,19 +14,21 @@ public struct MountLeaf<Measure: Layout>: View, _ViewLowering {
     public init(
         measure: Measure,
         reuseID: String?,
+        stateKey: AnyHashableSendable? = nil,
         make: @escaping @MainActor @Sendable () -> AnyObject,
         update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
         onRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = nil
     ) {
         self.measure = measure
         self.reuseID = reuseID
+        self.stateKey = stateKey
         self.make = make
         self.update = update
         self.onRecycle = onRecycle
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
-        _MountedLeafLayout(id: id, measure: measure, reuseID: reuseID, make: make, update: update, onRecycle: onRecycle)
+        _MountedLeafLayout(id: id, measure: measure, reuseID: reuseID, stateKey: stateKey, make: make, update: update, onRecycle: onRecycle)
     }
 }
 
@@ -35,6 +38,7 @@ private struct _MountedLeafLayout<Measure: Layout>: Layout {
     let id: ViewID
     let measure: Measure
     let reuseID: String?
+    let stateKey: AnyHashableSendable?
     let make: @MainActor @Sendable () -> AnyObject
     let update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
     let onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
@@ -42,7 +46,7 @@ private struct _MountedLeafLayout<Measure: Layout>: Layout {
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         var r = measure.layout(in: constraints)
         let artifact = r.payload // 保留几何阶段产物（如 TextLayoutArtifact），绝不丢失
-        r.payload = MountSpec(id: id, reuseID: reuseID, make: make, update: update, onRecycle: onRecycle, artifact: artifact)
+        r.payload = MountSpec(id: id, reuseID: reuseID, stateKey: stateKey, make: make, update: update, onRecycle: onRecycle, artifact: artifact)
         return r
     }
 }
@@ -367,16 +371,39 @@ public struct Text: View, Sendable, _ViewLowering {
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
+        _TextMountedLayout(id: id, spec: spec, color: color, cache: cache)
+    }
+}
+
+private struct _TextStateKey: Hashable, Sendable {
+    let spec: TextSpec
+    let color: ComposeColor
+    let width: CGFloat
+    let height: CGFloat
+}
+
+private struct _TextMountedLayout: Layout, Sendable {
+    let id: ViewID
+    let spec: TextSpec
+    let color: ComposeColor
+    let cache: TextLayoutCache?
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        var r = TextLayout(spec, cache: cache).layout(in: constraints)
+        let artifact = r.payload
         let color = self.color
-        let leaf = MountLeaf(
-            measure: TextLayout(spec, cache: cache),
+        let stateKey = AnyHashableSendable(_TextStateKey(spec: spec, color: color, width: r.frame.width, height: r.frame.height))
+        r.payload = MountSpec(
+            id: id,
             reuseID: "ViewCompose.Text",
+            stateKey: stateKey,
             make: { _makeCoreTextView() },
             update: { view, artifact in
                 _updateCoreTextView(view, artifact: artifact as? TextLayoutArtifact, color: color)
-            }
+            },
+            artifact: artifact
         )
-        return leaf._makeLayout(id: id)
+        return r
     }
 }
 #endif
@@ -435,9 +462,16 @@ public struct Image: View, Sendable, _ViewLowering {
         let tintColor = self.tintColor
         let contentMode = self.contentMode
         let accessibilityLabel = self.accessibilityLabel
+        let stateKey = AnyHashableSendable(_ImageStateKey(
+            source: source,
+            tintColor: tintColor,
+            contentMode: contentMode,
+            accessibilityLabel: accessibilityLabel
+        ))
         let leaf = MountLeaf(
             measure: _ImageMeasure(defaultSize: CGSize(width: defaultSide, height: defaultSide)),
             reuseID: "ViewCompose.Image",
+            stateKey: stateKey,
             make: { _makeImageView() },
             update: { view, _ in
                 _updateImageView(
@@ -451,6 +485,13 @@ public struct Image: View, Sendable, _ViewLowering {
         )
         return leaf._makeLayout(id: id)
     }
+}
+
+private struct _ImageStateKey: Hashable, Sendable {
+    let source: ImageSource
+    let tintColor: ComposeColor?
+    let contentMode: ImageContentMode
+    let accessibilityLabel: String?
 }
 
 private struct _ImageMeasure: Layout, Sendable {
@@ -654,6 +695,7 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
     MountSpec(
         id: id,
         reuseID: "ViewCompose.StyledBox",
+        stateKey: AnyHashableSendable(style),
         make: { _StyledBoxView() },
         update: { obj, _ in
             guard let v = obj as? _StyledBoxView else { return }
@@ -953,6 +995,7 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
     MountSpec(
         id: id,
         reuseID: "ViewCompose.StyledBox",
+        stateKey: AnyHashableSendable(style),
         make: {
             let v = _NonInteractiveBoxView()
             v.wantsLayer = true

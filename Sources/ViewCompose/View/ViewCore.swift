@@ -42,11 +42,40 @@ public struct ViewID: Hashable, Sendable {
 
 // MARK: - 2. 渲染与复用蓝图（MountSpec）
 
+/// 线程安全的类型擦除 `Hashable & Sendable` 键，用于 `MountEngine` 在属性未变化时跳过冗余 `update`。
+public struct AnyHashableSendable: Hashable, Sendable {
+    private let _base: any Hashable & Sendable
+    private let _equals: @Sendable (any Hashable & Sendable) -> Bool
+    private let _hash: @Sendable (inout Hasher) -> Void
+
+    public init<T: Hashable & Sendable>(_ base: T) {
+        self._base = base
+        self._equals = { other in
+            guard let typed = other as? T else { return false }
+            return base == typed
+        }
+        self._hash = { hasher in
+            hasher.combine(ObjectIdentifier(T.self))
+            hasher.combine(base)
+        }
+    }
+
+    public static func == (lhs: AnyHashableSendable, rhs: AnyHashableSendable) -> Bool {
+        lhs._equals(rhs._base)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        _hash(&hasher)
+    }
+}
+
 /// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。
 public struct MountSpec: Sendable {
     public var id: ViewID
     /// 复用池分桶键；`nil` 表示持久视图实例，不进入 `ViewReusePool` 复用。
     public var reuseID: String?
+    /// 可选状态等价键：同 `ViewID` 复用且 `stateKey` 未变化时跳过冗余 `update` 调用。
+    public var stateKey: AnyHashableSendable?
     /// 主线程创建原生视图（当 `reuseID != nil` 时由 `ViewReusePool` 缓存复用）
     public var make: @MainActor @Sendable () -> AnyObject
     /// 主线程幂等更新视图属性，同时接收几何阶段产出的 `artifact`（如 `TextLayoutArtifact`）
@@ -59,6 +88,7 @@ public struct MountSpec: Sendable {
     public init(
         id: ViewID,
         reuseID: String?,
+        stateKey: AnyHashableSendable? = nil,
         make: @escaping @MainActor @Sendable () -> AnyObject,
         update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
         onRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = nil,
@@ -66,6 +96,7 @@ public struct MountSpec: Sendable {
     ) {
         self.id = id
         self.reuseID = reuseID
+        self.stateKey = stateKey
         self.make = make
         self.update = update
         self.onRecycle = onRecycle

@@ -191,3 +191,18 @@ private struct TaggedBox: Layout, Sendable {
     #expect(row.children[0].frame == CGRect(x: 0, y: 0, width: 132, height: 20))
     #expect(row.children[1].frame == CGRect(x: 140, y: 0, width: 60, height: 20))
 }
+
+@Test func hStackFirstBaselineAlignsDifferentFontSizes() {
+    let priceRow = HStack(spacing: 4, alignment: .firstBaseline) {
+        TextLayout("¥99", fontSize: 28, weight: .bold)
+        TextLayout(".00", fontSize: 13, weight: .regular)
+    }.layout(in: .atMost(width: 200))
+
+    #expect(priceRow.children.count == 2)
+    let bigArt = priceRow.children[0].payload as? TextLayoutArtifact
+    let smallArt = priceRow.children[1].payload as? TextLayoutArtifact
+    let bigBaseline = priceRow.children[0].frame.minY + (bigArt?.firstBaseline ?? 0)
+    let smallBaseline = priceRow.children[1].frame.minY + (smallArt?.firstBaseline ?? 0)
+    #expect(abs(bigBaseline - smallBaseline) < 0.01)
+    #expect(priceRow.children[1].frame.minY > priceRow.children[0].frame.minY)
+}

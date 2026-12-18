@@ -447,3 +447,66 @@ private struct MockBoxView: View, Sendable {
     #expect(mountView.mountedCount == 6)
     #expect(pool.totalCount == 0)
 }
+
+@Test @MainActor func mountEngineSkipsUpdateWhenStateKeyUnchanged() {
+    let counter = MakeCounter()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    func makeLeaf(_ value: String) -> some View {
+        MountLeaf(
+            measure: FixedSize(width: 100, height: 30),
+            reuseID: "state-leaf",
+            stateKey: AnyHashableSendable(value),
+            make: make,
+            update: { obj, _ in
+                guard let v = obj as? MockView else { return }
+                v.lastValue = value
+                v.updateCount += 1
+            }
+        )
+    }
+
+    engine.mount(makeLeaf("hello").layout(in: .atMost(width: 200)), in: host)
+    #expect(host.subviews.count == 1)
+    #expect(host.subviews[0].updateCount == 1)
+
+    // 同 ViewID 且 stateKey 相同：跳过冗余 update
+    engine.mount(makeLeaf("hello").layout(in: .atMost(width: 200)), in: host)
+    #expect(host.subviews[0].updateCount == 1)
+
+    // stateKey 变更：正常触发 update
+    engine.mount(makeLeaf("world").layout(in: .atMost(width: 200)), in: host)
+    #expect(host.subviews[0].updateCount == 2)
+    #expect(host.subviews[0].lastValue == "world")
+}
+
+@Test @MainActor func mountEngineIncrementalMountPrunesOffscreenSubtrees() {
+    let counter = MakeCounter()
+    let pool = ViewReusePool()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    let tallColumn = VStack(spacing: 0) {
+        for i in 0..<20 {
+            MockBoxView(width: 200, height: 50, reuseID: "inc-row", value: "row-\(i)", make: make)
+                .viewID(i)
+        }
+    }
+    let result = tallColumn.layout(in: .fixed(width: 200))
+    #expect(result.frame.height == 1000)
+
+    // 仅挂载 [0, 149] 视口内的 3 行（y = 0, 50, 100）
+    engine.mount(result, in: host, visibleRect: CGRect(x: 0, y: 0, width: 200, height: 149), reusePool: pool)
+    #expect(host.subviews.count == 3)
+    #expect(counter.count == 3)
+
+    // 滚动到 [500, 649]：离开视口的 3 行进入复用池并立即被新进入的 3 行复用，零新建视图
+    engine.mount(result, in: host, visibleRect: CGRect(x: 0, y: 500, width: 200, height: 149), reusePool: pool)
+    #expect(host.subviews.count == 3)
+    #expect(counter.count == 3)
+    #expect(pool.totalCount == 0)
+    #expect(host.subviews.map(\.lastValue) == ["row-10", "row-11", "row-12"])
+}

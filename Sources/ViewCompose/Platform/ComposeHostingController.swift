@@ -64,12 +64,14 @@ open class ComposeHostingController: UIViewController {
     /// 同步模式：适合包含非 `Sendable` 视图或需要同步首帧立即完成的页面。
     public init<V: View>(
         scrollable: Bool = true,
+        incrementalMount: Bool = false,
         rootID: ViewID = .root,
         reusePool: ViewReusePool = ViewReusePool(),
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder synchronousContent: @escaping @MainActor () -> V
     ) {
         self.scrollable = scrollable
+        self.incrementalMount = incrementalMount
         self.reusePool = reusePool
         self.onCommit = onCommit
         self.makeDriver = { constraints, onUpdate in
@@ -131,8 +133,26 @@ open class ComposeHostingController: UIViewController {
         }
     }
 
+    private func currentVisibleRectInMountView() -> CGRect? {
+        guard scrollable, incrementalMount, scrollView.bounds.height > 0 else { return nil }
+        let visibleInScroll = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
+            .insetBy(dx: 0, dy: -max(0, incrementalMountOverscan))
+        return CGRect(
+            x: visibleInScroll.minX - mountView.frame.minX,
+            y: visibleInScroll.minY - mountView.frame.minY,
+            width: visibleInScroll.width,
+            height: visibleInScroll.height
+        )
+    }
+
+    private func remountVisibleRegionIfNeeded() {
+        guard let lastResult, let visibleRect = currentVisibleRectInMountView() else { return }
+        mountView.render(lastResult, visibleRect: visibleRect, reusePool: reusePool)
+    }
+
     private func commit(_ result: LayoutResult) {
         commitCount += 1
+        lastResult = result
         if scrollable {
             let safeLeft = view.safeAreaInsets.left
             mountView.frame = CGRect(origin: CGPoint(x: safeLeft, y: 0), size: result.frame.size)
@@ -141,7 +161,7 @@ open class ComposeHostingController: UIViewController {
                 height: result.frame.height
             )
         }
-        mountView.render(result, reusePool: reusePool)
+        mountView.render(result, visibleRect: currentVisibleRectInMountView(), reusePool: reusePool)
         onCommit?(ComposeCommitMetrics(
             size: result.frame.size,
             mountedCount: mountView.mountedCount,

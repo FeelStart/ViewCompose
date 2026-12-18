@@ -55,6 +55,13 @@ final class DemoHomeViewController: UITableViewController {
             tintColor: .systemGray,
             makeViewController: { AboutViewController() }
         ),
+        DemoEntry(
+            title: "商品选购页（新特性综合）",
+            subtitle: "CALayer 装饰 + 宿主统一嵌套 .onTap + Incremental Mount + .firstBaseline 价格对齐 + Dark Mode",
+            systemImage: "bag.fill",
+            tintColor: .systemPink,
+            makeViewController: { StorefrontDemoViewController() }
+        ),
     ]
 
     init() {

@@ -153,8 +153,8 @@ private struct _MountedLayout<Measure: Layout>: Layout {
 }
 ```
 
-- **容器白嫖现有 `Layout` 算法**：`HStack` / `VStack` / `ZStack` / `FlowLayout` / `WaterfallLayout` / `Padding` 无需重写几何代码，只需在 `_makeLayout(id:)` 中为每个子 `View` 分配 `id.child(i)` 并转成子 `Layout`，直接复用原有单遍算法。
-- **样式修饰器合并（不套娃建 `UIView`）**：`.background(...)`、`.cornerRadius(...)`、`.border(...)`、`.opacity(...)`、`.onTap(...)` 合并为一个轻量的 `LayerStyle`，优先附着到当前节点，避免一个带圆角背景的文本生成多层嵌套 `UIView`。
+- **容器白嫖现有 `Layout` 算法**：`HStack` / `VStack` / `ZStack` / `FlowLayout` / `WaterfallLayout` / `LazyList` / `Padding` 无需重写几何代码，只需在 `_makeLayout(id:)` 中为每个子 `View` 分配 `id.child(i)`（若子节点或其修饰链携带 `.viewID(_:)` 则透传显式身份，跳过位置下标；列表重排场景建议将 `.viewID(_:)` 贴在循环体顶层或其修饰链上）并转成子 `Layout`，直接复用原有单遍算法。
+- **内置纯值原语与样式**：内置 `Text`（CoreText 后台排版，支持字重/字族/对齐与省略号截断）、`Image`（SF Symbols 与资源图）、`ColorView`、`ComposeColor`（支持 Hex、RGBA、Dark Mode `.dynamic(light:dark:)` 与系统语义色）及 `LayerStyle` 背景/圆角/边框修饰；`.onTap` 将底层命中控件与顶层非拦截高亮层分离，既避免父级吞掉嵌套子按钮事件，又确保不透明背景上的圆角按下反馈可见。
 
 ---
 
@@ -167,8 +167,8 @@ private struct _MountedLayout<Measure: Layout>: Layout {
    - **保留的 `ViewID`**：原位安全更新 `frame`（带 `transform` 保护）并调用 `spec.update(view, artifact)`；
    - **消失的 `ViewID`**：从宿主移出并按 `spec.reuseID` 放回 `ViewReusePool`；
    - **新增的 `ViewID`**：优先从 `ViewReusePool[spec.reuseID]` 弹出复用，池空时调用 `spec.make()`，挂载并执行 `spec.update`。
-3. **跨 Cell 共享池**：整个 `UITableView / UICollectionView` 共享同一个 `ViewReusePool`，Cell A 滑出屏幕回收的 `UILabel / UIImageView` 可直接被 Cell B 复用，无需编写自定义 `UITableViewCell` 子类。
-4. **存量逃生舱**：仍保留对现有 `UIView` 的直接桥接（如地图、视频播放器、复杂老表单），允许渐进迁移。
+3. **跨 Cell 共享池与列表封装**：整个 `UITableView / UICollectionView` 共享同一个 `ViewReusePool`（iOS 下自动响应内存警告清空），Cell A 滑出屏幕回收的视图可直接被 Cell B 复用；UIKit 侧可直接选用开箱即用的 `ComposeTableView`（内置通用 Cell、后台 LRU 预排缓存、`HeightIndex` 与 `ScrollAnchorResolver`）以及 `ComposeHostingController`（默认首帧同步提交消除白屏闪烁，后续变更自动后台 Single-Flight 求解）。
+4. **存量逃生舱**：提供可复用的 `PlatformView` 以及用于托管持久实例（如 `UITableView` / `MKMapView`）的非 `Sendable` `HostedView`（空 `reuseID` 跳过复用池），同时保留 `UIView.applyLayout` / `NSView.applyLayout` 直接桥接，允许渐进迁移。
 
 ---
 

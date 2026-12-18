@@ -113,3 +113,81 @@ private struct TaggedBox: Layout, Sendable {
     #expect(frames["name"] == CGRect(x: 72, y: 16, width: 120, height: 20))
     #expect(frames["bio"] == CGRect(x: 72, y: 40, width: 180, height: 36))
 }
+
+@Test func spacerMinLengthDoesNotInflateCrossAxis() {
+    let hBounded = HStack(spacing: 4) {
+        TaggedBox(30, 12, id: "left")
+        Spacer(minLength: 40)
+        TaggedBox(30, 12, id: "right")
+    }.layout(in: .atMost(width: 200, height: 100))
+    #expect(hBounded.frame.height == 12)
+    #expect(hBounded.children[1].frame.height == 0)
+
+    let hUnbounded = HStack(spacing: 4) {
+        TaggedBox(30, 12, id: "left")
+        Spacer(minLength: 40)
+        TaggedBox(30, 12, id: "right")
+    }.layout(in: SizeConstraints())
+    #expect(hUnbounded.frame == CGRect(x: 0, y: 0, width: 108, height: 12))
+    #expect(hUnbounded.children[1].frame.width == 40)
+    #expect(hUnbounded.children[1].frame.height == 0)
+
+    let vUnbounded = VStack(spacing: 4) {
+        TaggedBox(16, 20, id: "top")
+        Spacer(minLength: 36)
+        TaggedBox(16, 20, id: "bottom")
+    }.layout(in: SizeConstraints())
+    #expect(vUnbounded.frame == CGRect(x: 0, y: 0, width: 16, height: 84))
+    #expect(vUnbounded.children[1].frame.width == 0)
+    #expect(vUnbounded.children[1].frame.height == 36)
+}
+
+@Test func stackFillAlignmentStretchesCrossAxis() {
+    struct FlexibleBox: Layout, Sendable {
+        let intrinsic: CGSize
+        func layout(in constraints: SizeConstraints) -> LayoutResult {
+            let w = constraints.minWidth > 0 ? constraints.minWidth : intrinsic.width
+            let h = constraints.minHeight > 0 ? constraints.minHeight : intrinsic.height
+            return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
+        }
+    }
+
+    let vResult = VStack(spacing: 6, alignment: .fill) {
+        FlexibleBox(intrinsic: CGSize(width: 40, height: 20))
+        FlexibleBox(intrinsic: CGSize(width: 80, height: 30))
+    }.layout(in: .fixed(width: 240))
+
+    #expect(vResult.frame == CGRect(x: 0, y: 0, width: 240, height: 56))
+    #expect(vResult.children[0].frame == CGRect(x: 0, y: 0, width: 240, height: 20))
+    #expect(vResult.children[1].frame == CGRect(x: 0, y: 26, width: 240, height: 30))
+
+    let hResult = HStack(spacing: 8, alignment: .fill) {
+        FlexibleBox(intrinsic: CGSize(width: 50, height: 18))
+        FlexibleBox(intrinsic: CGSize(width: 60, height: 24))
+    }.layout(in: .exact(width: 200, height: 48))
+
+    #expect(hResult.children[0].frame == CGRect(x: 0, y: 0, width: 50, height: 48))
+    #expect(hResult.children[1].frame == CGRect(x: 58, y: 0, width: 60, height: 48))
+
+    // 非紧约束（如位于 VStack 中的剩余屏幕高度上限）下，.fill 不应把子项误拉伸到整屏高度
+    let looseH = HStack(spacing: 8, alignment: .fill) {
+        FlexibleBox(intrinsic: CGSize(width: 50, height: 18))
+        FlexibleBox(intrinsic: CGSize(width: 60, height: 24))
+    }.layout(in: .atMost(width: 200, height: 780))
+    #expect(looseH.frame.height == 24)
+    #expect(looseH.children[0].frame.height == 18)
+    #expect(looseH.children[1].frame.height == 24)
+}
+
+@Test func layoutPriorityPreservesHighPriorityChildBeforeLowPriorityShrinks() {
+    // 无优先级时，前面的 180pt 盒子先吃掉 180pt，后面的 60pt 徽章会被挤到只剩 12pt；
+    // 给徽章设置更高 layoutPriority(1) 后，徽章优先拿到完整 60pt，前面的盒子自动收缩到 132pt。
+    let row = HStack(spacing: 8) {
+        TaggedBox(180, 20, id: "longTitle")
+        TaggedBox(60, 20, id: "badge").layoutPriority(1)
+    }.layout(in: .exact(width: 200, height: 20))
+
+    #expect(row.children.count == 2)
+    #expect(row.children[0].frame == CGRect(x: 0, y: 0, width: 132, height: 20))
+    #expect(row.children[1].frame == CGRect(x: 140, y: 0, width: 60, height: 20))
+}

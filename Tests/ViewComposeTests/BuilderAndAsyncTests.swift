@@ -102,8 +102,13 @@ private struct Box: Layout, Sendable {
 
     #expect(artUnlimited != nil)
     #expect(artTwoLines != nil)
+    #expect(artUnlimited?.text == longText)
+    #expect(artUnlimited?.isTruncated == false)
+    #expect(artTwoLines?.isTruncated == true)
     #expect((artUnlimited?.lineCount ?? 0) > 2)
     #expect(artTwoLines?.lineCount == 2)
+    #expect(artTwoLines?.firstBaseline == artTwoLines?.lineOrigins.first?.y)
+    #expect((artTwoLines?.lineOrigins[1].y ?? 0) > (artTwoLines?.lineOrigins[0].y ?? 0))
     #expect(rUnlimited.frame.height > rTwoLines.frame.height)
     #expect(cache.count == 2)
 
@@ -115,16 +120,48 @@ private struct Box: Layout, Sendable {
 
 // MARK: - LayoutResultCache & AsyncLayoutScheduler 测试
 
-@Test func layoutResultCacheEvictsOverCapacity() {
+@Test func layoutResultCacheUsesLRUEvictionOrder() {
     let cache = LayoutResultCache<Int>(capacity: 2)
     cache.set(LayoutResult(frame: CGRect(x: 0, y: 0, width: 10, height: 10)), for: 1)
     cache.set(LayoutResult(frame: CGRect(x: 0, y: 0, width: 20, height: 20)), for: 2)
+    // 访问 1 使其成为 MRU，插入 3 时应淘汰最久未使用的 2 而非 1
+    #expect(cache.get(1)?.frame.width == 10)
     cache.set(LayoutResult(frame: CGRect(x: 0, y: 0, width: 30, height: 30)), for: 3)
 
     #expect(cache.count == 2)
-    #expect(cache.get(1) == nil)
-    #expect(cache.get(2)?.frame.width == 20)
+    #expect(cache.get(1)?.frame.width == 10)
+    #expect(cache.get(2) == nil)
     #expect(cache.get(3)?.frame.width == 30)
+
+    cache.remove(1)
+    #expect(cache.count == 1)
+    #expect(cache.get(1) == nil)
+}
+
+@Test func textLayoutSupportsWeightDesignAndAlignment() {
+    let cache = TextLayoutCache(capacity: 8)
+    let boldMono = TextLayout(
+        "ViewCompose 6",
+        fontSize: 16,
+        weight: .bold,
+        design: .monospaced,
+        alignment: .center,
+        cache: cache
+    )
+    let result = boldMono.layout(in: .atMost(width: 240))
+    let artifact = result.payload as? TextLayoutArtifact
+    #expect(artifact != nil)
+    #expect(artifact?.alignment == .center)
+    #expect(artifact?.lineWidths.count == artifact?.lineCount)
+    #expect(result.frame.width > 0 && result.frame.height > 0)
+
+    // 超长含 Emoji 文本在 maxLines = 1 下应安全窗口截断且不劈开代理对
+    let hugeText = String(repeating: "Swift6🚀高性能布局引擎", count: 1_000)
+    let truncated = TextLayout(hugeText, fontSize: 14, maxLines: 1, cache: nil).layout(in: .atMost(width: 140))
+    let truncatedArtifact = truncated.payload as? TextLayoutArtifact
+    #expect(truncatedArtifact?.lineCount == 1)
+    #expect(truncatedArtifact?.isTruncated == true)
+    #expect(truncated.frame.width <= 140)
 }
 
 @Test func asyncLayoutSchedulerReturnsLatestResult() async {

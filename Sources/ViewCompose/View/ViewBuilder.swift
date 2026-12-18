@@ -80,13 +80,15 @@ public struct ArrayView<Element: View>: View, _ViewLowering, _ViewChildrenProvid
 
     func _makeLayout(id: ViewID) -> any Layout {
         var lowered: [any Layout] = []
+        lowered.reserveCapacity(elements.count)
         _collectViewLayouts(id: id, into: &lowered)
         return _AnyLayoutChildren(children: lowered)
     }
 
     func _collectViewLayouts(id: ViewID, into buffer: inout [any Layout]) {
+        buffer.reserveCapacity(buffer.count + elements.count)
         for (index, element) in elements.enumerated() {
-            let childID = (element is any _ExplicitViewID) ? id : id.child(index)
+            let childID = _resolveExplicitViewID(element, base: id) ?? id.child(index)
             if let provider = element as? any _ViewChildrenProvider {
                 provider._collectViewLayouts(id: childID, into: &buffer)
             } else {
@@ -114,7 +116,7 @@ public struct TupleView<each Child: View>: View, _ViewLowering, _ViewChildrenPro
     func _collectViewLayouts(id: ViewID, into buffer: inout [any Layout]) {
         var index = 0
         for child in repeat each children {
-            let childID = (child is any _ExplicitViewID) ? id : id.child(index)
+            let childID = _resolveExplicitViewID(child, base: id) ?? id.child(index)
             if let provider = child as? any _ViewChildrenProvider {
                 provider._collectViewLayouts(id: childID, into: &buffer)
             } else {

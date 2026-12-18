@@ -6,10 +6,10 @@
 
 - **`LayoutCore`**：极简布局内核（仅 3 个声明：`SizeConstraints`、`LayoutResult`、`protocol Layout`），零 UIKit/AppKit 依赖。
 - **`ViewCompose`**：基于 `LayoutCore` 的上层能力与平台适配：
-  - `Layout/`：`LayoutBuilder`（`@LayoutBuilder`）、`StandardLayouts`（`HStack`/`VStack`/`ZStack`/`Padding`/`Sized`/`FixedSize`/`Weight`/`Spacer`）、`AdvancedLayouts`（`FlowLayout`/`WaterfallLayout`）、`TextLayout`（CoreText 线程安全文本测量与 `TextLayoutCache`）。
-  - `View/`：`ViewCore` / `ViewBuilder` / `ViewPrimitives`（与 `Layout` 正交的声明式 `View` 协议、`@ViewBuilder`、`ViewID`、`MountSpec`、`MountLeaf`、`Text`、`ColorView`、`PlatformView`）与 `MountEngine`（按 `ViewID` Diff、维护 Z-Order、支持跨 Cell 共享 `ViewReusePool` 及 UIKit/AppKit `LayoutMountView`）。
-  - `Runtime/`：`ListEngine`（`HeightIndex` Order-Statistic B-Tree $O(\log N)$ 增删改查、`ScrollAnchorResolver` 锚点防抖动、`LazyList` 虚拟化）、`AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度与 `LayoutResultCache`）、`ReactiveLayout`（Swift `Observation` 响应式驱动）。
-  - `Platform/`：`ComposeHostingController`（UIKit/AppKit 纯声明式 VC 宿主）、`UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound`/`.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）。
+  - `Layout/`：`LayoutBuilder`（`@LayoutBuilder`）、`StandardLayouts`（`HStack`/`VStack`/`ZStack` 支持 `.fill` 紧约束拉伸、`Padding`/`Sized`/`FixedSize`/`Weight`/`LayoutPriority`/`Spacer`）、`AdvancedLayouts`（`FlowLayout`/`WaterfallLayout`）、`TextLayout`（CoreText 线程安全文本测量，支持 `FontWeight`/`FontDesign`/`TextAlignment`、省略号截断与 $O(1)$ LRU `TextLayoutCache`）。
+  - `View/`：`ViewCore` / `ViewBuilder` / `ComposeColor`（Hex/RGBA、Dark Mode 动态色与系统语义色）/ `ViewPrimitives`（与 `Layout` 正交的声明式 `View` 协议、`@ViewBuilder`、`ViewID` 修饰器穿透、`MountSpec`、`MountLeaf`、`Text`、`ColorView`、`Image`、`.onTap`、`PlatformView`、`HostedView`）与 `MountEngine`（按 `ViewID` Diff、维护 Z-Order、支持跨 Cell 共享 `ViewReusePool` 及 UIKit/AppKit `LayoutMountView`）。
+  - `Runtime/`：`ListEngine`（`HeightIndex` Order-Statistic B-Tree $O(\log N)$ 增删改查、`ScrollAnchorResolver` 锚点防抖动、`LazyList` 同时支持 `Layout` 与声明式 `View` 虚拟化）、`AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度与 $O(1)$ LRU `LayoutResultCache`）、`ReactiveLayout`（Swift `Observation` 响应式驱动，支持 `InitialLayoutMode.syncFirstFrame`）。
+  - `Platform/`：`ComposeHostingController`（UIKit/AppKit 纯声明式 VC 宿主，默认首帧同步防闪烁）、`ComposeTableView`（UIKit 开箱即用声明式列表，内置后台预排、复用池与锚点防抖）、`UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound`/`.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）。
   - `ViewCompose.swift`：总入口，重新导出 `LayoutCore` 并提供 `visitFrames(origin:scale:_:)` 绝对坐标展开与边缘像素对齐。
 
 ## 设计文档

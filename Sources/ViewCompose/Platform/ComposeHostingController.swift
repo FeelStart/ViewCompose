@@ -33,13 +33,14 @@ open class ComposeHostingController: UIViewController {
     private var lastConstraints: SizeConstraints?
     private var commitCount = 0
 
-    /// 异步模式（推荐）：主线程仅追踪 `@Observable` 生成 `Sendable` 快照，后台无锁求解，主线程 Diff 挂载。
+    /// 异步模式（推荐）：默认首帧同步提交消除白屏闪烁，后续 `@Observable` 变更自动在后台 Single-Flight 求解并 Diff 挂载。
     public init<V: View & Sendable>(
         scrollable: Bool = true,
         rootID: ViewID = .root,
         reusePool: ViewReusePool = ViewReusePool(),
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
+        initialLayoutMode: InitialLayoutMode = .syncFirstFrame,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> V
     ) {
@@ -52,6 +53,7 @@ open class ComposeHostingController: UIViewController {
                 rootID: rootID,
                 scheduler: scheduler,
                 priority: priority,
+                initialLayoutMode: initialLayoutMode,
                 view: content,
                 onUpdate: onUpdate
             ))
@@ -103,7 +105,8 @@ open class ComposeHostingController: UIViewController {
         let constraints: SizeConstraints
         if scrollable {
             scrollView.frame = view.bounds
-            let width = scrollView.bounds.width
+            let horizontalInset = view.safeAreaInsets.left + view.safeAreaInsets.right
+            let width = max(0, scrollView.bounds.width - horizontalInset)
             guard width > 0 else { return }
             constraints = .fixed(width: width)
         } else {
@@ -131,8 +134,12 @@ open class ComposeHostingController: UIViewController {
     private func commit(_ result: LayoutResult) {
         commitCount += 1
         if scrollable {
-            mountView.frame = CGRect(origin: .zero, size: result.frame.size)
-            scrollView.contentSize = result.frame.size
+            let safeLeft = view.safeAreaInsets.left
+            mountView.frame = CGRect(origin: CGPoint(x: safeLeft, y: 0), size: result.frame.size)
+            scrollView.contentSize = CGSize(
+                width: result.frame.width + safeLeft + view.safeAreaInsets.right,
+                height: result.frame.height
+            )
         }
         mountView.render(result, reusePool: reusePool)
         onCommit?(ComposeCommitMetrics(
@@ -145,6 +152,11 @@ open class ComposeHostingController: UIViewController {
 
     deinit {
         let currentDriver = driver
+        switch currentDriver {
+        case .async(let d): d.markStoppedSynchronously()
+        case .sync(let d): d.markStoppedSynchronously()
+        case nil: break
+        }
         Task { @MainActor in
             switch currentDriver {
             case .async(let d): d.stop()
@@ -189,6 +201,7 @@ open class ComposeHostingController: NSViewController {
         reusePool: ViewReusePool = ViewReusePool(),
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
+        initialLayoutMode: InitialLayoutMode = .syncFirstFrame,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> V
     ) {
@@ -201,6 +214,7 @@ open class ComposeHostingController: NSViewController {
                 rootID: rootID,
                 scheduler: scheduler,
                 priority: priority,
+                initialLayoutMode: initialLayoutMode,
                 view: content,
                 onUpdate: onUpdate
             ))
@@ -292,6 +306,11 @@ open class ComposeHostingController: NSViewController {
 
     deinit {
         let currentDriver = driver
+        switch currentDriver {
+        case .async(let d): d.markStoppedSynchronously()
+        case .sync(let d): d.markStoppedSynchronously()
+        case nil: break
+        }
         Task { @MainActor in
             switch currentDriver {
             case .async(let d): d.stop()

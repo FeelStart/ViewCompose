@@ -27,10 +27,12 @@ public enum HorizontalAlignment: Hashable, Sendable {
     case leading
     case center
     case trailing
+    /// 沿水平方向拉伸子节点以填满容器可用宽度（当容器 maxWidth 有限时生效）
+    case fill
 
     func offset(childWidth: CGFloat, containerWidth: CGFloat) -> CGFloat {
         switch self {
-        case .leading: 0
+        case .leading, .fill: 0
         case .center: (containerWidth - childWidth) / 2
         case .trailing: containerWidth - childWidth
         }
@@ -41,10 +43,12 @@ public enum VerticalAlignment: Hashable, Sendable {
     case top
     case center
     case bottom
+    /// 沿垂直方向拉伸子节点以填满容器可用高度（当容器 maxHeight 有限时生效）
+    case fill
 
     func offset(childHeight: CGFloat, containerHeight: CGFloat) -> CGFloat {
         switch self {
-        case .top: 0
+        case .top, .fill: 0
         case .center: (containerHeight - childHeight) / 2
         case .bottom: containerHeight - childHeight
         }
@@ -69,6 +73,7 @@ public struct Alignment: Hashable, Sendable {
     public static let bottomLeading = Alignment(horizontal: .leading, vertical: .bottom)
     public static let bottom = Alignment(horizontal: .center, vertical: .bottom)
     public static let bottomTrailing = Alignment(horizontal: .trailing, vertical: .bottom)
+    public static let fill = Alignment(horizontal: .fill, vertical: .fill)
 }
 
 // MARK: - 权重（隐式包装器，不污染 protocol Layout）
@@ -87,8 +92,9 @@ public struct Weight<Child> {
     }
 }
 
-extension Weight: Layout, _WeightProviding where Child: Layout {
+extension Weight: Layout, _WeightProviding, _TransparentLayoutWrapper where Child: Layout {
     var _layoutWeight: CGFloat { max(0, value) }
+    var _wrappedLayout: any Layout { child }
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         child.layout(in: constraints)
@@ -97,11 +103,63 @@ extension Weight: Layout, _WeightProviding where Child: Layout {
 
 extension Weight: Sendable where Child: Sendable {}
 
+// MARK: - 布局优先级（主轴空间紧张时高优先级子节点优先测量保留空间）
+
+protocol _LayoutPriorityProviding {
+    var _layoutPriority: Double { get }
+}
+
+func _resolveLayoutPriority(_ layout: any Layout) -> Double {
+    if let prioritized = layout as? any _LayoutPriorityProviding {
+        return prioritized._layoutPriority
+    }
+    if let wrapper = layout as? any _TransparentLayoutWrapper {
+        return _resolveLayoutPriority(wrapper._wrappedLayout)
+    }
+    return 0
+}
+
+public struct LayoutPriority<Child> {
+    public var value: Double
+    public var child: Child
+
+    public init(_ value: Double, child: Child) {
+        self.value = value
+        self.child = child
+    }
+}
+
+extension LayoutPriority: Layout, _LayoutPriorityProviding, _TransparentLayoutWrapper where Child: Layout {
+    var _layoutPriority: Double { value }
+    var _wrappedLayout: any Layout { child }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        child.layout(in: constraints)
+    }
+}
+
+extension LayoutPriority: Sendable where Child: Sendable {}
+
 // MARK: - 弹性占位（Spacer）
 
-public struct Spacer: Layout, Sendable, _WeightProviding {
+protocol _SpacerProviding {
+    var _spacerMinLength: CGFloat { get }
+}
+
+func _resolveSpacerMinLength(_ layout: any Layout) -> CGFloat? {
+    if let spacer = layout as? any _SpacerProviding {
+        return spacer._spacerMinLength
+    }
+    if let wrapper = layout as? any _TransparentLayoutWrapper {
+        return _resolveSpacerMinLength(wrapper._wrappedLayout)
+    }
+    return nil
+}
+
+public struct Spacer: Layout, Sendable, _WeightProviding, _SpacerProviding {
     public var minLength: CGFloat
     var _layoutWeight: CGFloat { 1 }
+    var _spacerMinLength: CGFloat { minLength }
 
     public init(minLength: CGFloat = 0) {
         self.minLength = max(0, minLength)
@@ -279,20 +337,34 @@ extension HStack: Layout where Content: Layout {
         var results = Array<LayoutResult?>(repeating: nil, count: count)
         var fixedWidth: CGFloat = 0
         var maxH: CGFloat = 0
+        let crossMinH: CGFloat = (alignment == .fill && constraints.maxHeight.isFinite && constraints.minHeight == constraints.maxHeight) ? constraints.maxHeight : 0
 
-        // 1. 先测量非权重子节点（每个子节点仅测一次）
-        for index in items.indices {
-            if Task.isCancelled { return LayoutResult() }
-            let weight = _resolveLayoutWeight(items[index])
-            if weight == 0 {
-                let remainW = constraints.maxWidth.isFinite
-                    ? max(0, constraints.maxWidth - totalSpacing - fixedWidth)
-                    : .infinity
-                let r = items[index].layout(in: SizeConstraints(minWidth: 0, maxWidth: remainW, minHeight: 0, maxHeight: constraints.maxHeight))
-                results[index] = r
-                fixedWidth += r.frame.width
-                maxH = max(maxH, r.frame.height)
+        // 1. 先按 layoutPriority 降序测量非权重子节点（高优先级徽章/按钮优先保留空间，仍严格单遍）
+        var fixedIndices: [Int] = []
+        fixedIndices.reserveCapacity(count)
+        var hasCustomPriority = false
+        for index in items.indices where _resolveLayoutWeight(items[index]) == 0 {
+            if _resolveLayoutPriority(items[index]) != 0 {
+                hasCustomPriority = true
             }
+            fixedIndices.append(index)
+        }
+        if hasCustomPriority {
+            fixedIndices.sort { a, b in
+                let pa = _resolveLayoutPriority(items[a])
+                let pb = _resolveLayoutPriority(items[b])
+                return pa != pb ? pa > pb : a < b
+            }
+        }
+        for index in fixedIndices {
+            if Task.isCancelled { return LayoutResult() }
+            let remainW = constraints.maxWidth.isFinite
+                ? max(0, constraints.maxWidth - totalSpacing - fixedWidth)
+                : .infinity
+            let r = items[index].layout(in: SizeConstraints(minWidth: 0, maxWidth: remainW, minHeight: crossMinH, maxHeight: constraints.maxHeight))
+            results[index] = r
+            fixedWidth += r.frame.width
+            maxH = max(maxH, r.frame.height)
         }
 
         // 2. 按权重分配剩余宽度（无界时退化为包裹内容）
@@ -305,12 +377,15 @@ extension HStack: Layout where Content: Layout {
                 if Task.isCancelled { return LayoutResult() }
                 let weight = _resolveLayoutWeight(items[index])
                 if weight > 0 {
+                    let isSpacer = _resolveSpacerMinLength(items[index]) != nil
+                    let childMinH: CGFloat = isSpacer ? 0 : crossMinH
+                    let crossMaxH: CGFloat = isSpacer ? 0 : constraints.maxHeight
                     let childConstraints: SizeConstraints
                     if let distributable {
                         let w = distributable * (weight / totalWeight)
-                        childConstraints = SizeConstraints(minWidth: w, maxWidth: w, minHeight: 0, maxHeight: constraints.maxHeight)
+                        childConstraints = SizeConstraints(minWidth: w, maxWidth: w, minHeight: childMinH, maxHeight: crossMaxH)
                     } else {
-                        childConstraints = SizeConstraints(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: constraints.maxHeight)
+                        childConstraints = SizeConstraints(minWidth: 0, maxWidth: .infinity, minHeight: childMinH, maxHeight: crossMaxH)
                     }
                     let r = items[index].layout(in: childConstraints)
                     results[index] = r
@@ -393,19 +468,33 @@ extension VStack: Layout where Content: Layout {
         var results = Array<LayoutResult?>(repeating: nil, count: count)
         var fixedHeight: CGFloat = 0
         var maxW: CGFloat = 0
+        let crossMinW: CGFloat = (alignment == .fill && constraints.maxWidth.isFinite && constraints.minWidth == constraints.maxWidth) ? constraints.maxWidth : 0
 
-        for index in items.indices {
-            if Task.isCancelled { return LayoutResult() }
-            let weight = _resolveLayoutWeight(items[index])
-            if weight == 0 {
-                let remainH = constraints.maxHeight.isFinite
-                    ? max(0, constraints.maxHeight - totalSpacing - fixedHeight)
-                    : .infinity
-                let r = items[index].layout(in: SizeConstraints(minWidth: 0, maxWidth: constraints.maxWidth, minHeight: 0, maxHeight: remainH))
-                results[index] = r
-                fixedHeight += r.frame.height
-                maxW = max(maxW, r.frame.width)
+        var fixedIndices: [Int] = []
+        fixedIndices.reserveCapacity(count)
+        var hasCustomPriority = false
+        for index in items.indices where _resolveLayoutWeight(items[index]) == 0 {
+            if _resolveLayoutPriority(items[index]) != 0 {
+                hasCustomPriority = true
             }
+            fixedIndices.append(index)
+        }
+        if hasCustomPriority {
+            fixedIndices.sort { a, b in
+                let pa = _resolveLayoutPriority(items[a])
+                let pb = _resolveLayoutPriority(items[b])
+                return pa != pb ? pa > pb : a < b
+            }
+        }
+        for index in fixedIndices {
+            if Task.isCancelled { return LayoutResult() }
+            let remainH = constraints.maxHeight.isFinite
+                ? max(0, constraints.maxHeight - totalSpacing - fixedHeight)
+                : .infinity
+            let r = items[index].layout(in: SizeConstraints(minWidth: crossMinW, maxWidth: constraints.maxWidth, minHeight: 0, maxHeight: remainH))
+            results[index] = r
+            fixedHeight += r.frame.height
+            maxW = max(maxW, r.frame.width)
         }
 
         var totalHeight = fixedHeight + totalSpacing
@@ -417,12 +506,15 @@ extension VStack: Layout where Content: Layout {
                 if Task.isCancelled { return LayoutResult() }
                 let weight = _resolveLayoutWeight(items[index])
                 if weight > 0 {
+                    let isSpacer = _resolveSpacerMinLength(items[index]) != nil
+                    let childMinW: CGFloat = isSpacer ? 0 : crossMinW
+                    let crossMaxW: CGFloat = isSpacer ? 0 : constraints.maxWidth
                     let childConstraints: SizeConstraints
                     if let distributable {
                         let h = distributable * (weight / totalWeight)
-                        childConstraints = SizeConstraints(minWidth: 0, maxWidth: constraints.maxWidth, minHeight: h, maxHeight: h)
+                        childConstraints = SizeConstraints(minWidth: childMinW, maxWidth: crossMaxW, minHeight: h, maxHeight: h)
                     } else {
-                        childConstraints = SizeConstraints(minWidth: 0, maxWidth: constraints.maxWidth, minHeight: 0, maxHeight: .infinity)
+                        childConstraints = SizeConstraints(minWidth: childMinW, maxWidth: crossMaxW, minHeight: 0, maxHeight: .infinity)
                     }
                     let r = items[index].layout(in: childConstraints)
                     results[index] = r
@@ -481,9 +573,9 @@ extension ZStack: Layout where Content: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let childConstraints = SizeConstraints(
-            minWidth: 0,
+            minWidth: (alignment.horizontal == .fill && constraints.maxWidth.isFinite && constraints.minWidth == constraints.maxWidth) ? constraints.maxWidth : 0,
             maxWidth: constraints.maxWidth,
-            minHeight: 0,
+            minHeight: (alignment.vertical == .fill && constraints.maxHeight.isFinite && constraints.minHeight == constraints.maxHeight) ? constraints.maxHeight : 0,
             maxHeight: constraints.maxHeight
         )
         var items: [LayoutResult] = []
@@ -528,5 +620,9 @@ public extension Layout {
 
     func weight(_ value: CGFloat) -> Weight<Self> {
         Weight(value, child: self)
+    }
+
+    func layoutPriority(_ value: Double) -> LayoutPriority<Self> {
+        LayoutPriority(value, child: self)
     }
 }

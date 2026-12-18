@@ -130,3 +130,32 @@ private final class CardState {
     #expect(recordedHeights == [20, 50])
     driver.stop()
 }
+
+@Test @MainActor func asyncReactiveLayoutDriverSyncFirstFrameAvoidsBlankInitialPass() async {
+    let state = CardState()
+    var recordedHeights: [CGFloat] = []
+
+    let driver = AsyncReactiveLayoutDriver(
+        constraints: .atMost(width: 200),
+        initialLayoutMode: .syncFirstFrame
+    ) {
+        VStack(spacing: 4) {
+            DemoBox(100, state.titleHeight, "title")
+            if state.showSubtitle {
+                DemoBox(100, 26, "sub")
+            }
+        }
+    } onUpdate: { result in
+        recordedHeights.append(result.frame.height)
+    }
+
+    // 首帧同步完成，无需等待异步任务
+    #expect(recordedHeights == [20])
+
+    state.showSubtitle = true
+    for _ in 0..<20 where recordedHeights.count < 2 {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(recordedHeights == [20, 50])
+    driver.stop()
+}

@@ -19,27 +19,26 @@ private final class MockView {
 
 @MainActor
 private final class MockHost: MountHost {
-    var subviews: [MockView] = []
+    var allSubviews: [AnyObject] = []
+    var subviews: [MockView] { allSubviews.compactMap { $0 as? MockView } }
 
     func mountInsert(_ view: AnyObject, at index: Int) {
-        let v = view as! MockView
-        subviews.insert(v, at: min(index, subviews.count))
+        allSubviews.insert(view, at: min(index, allSubviews.count))
     }
 
     func mountRemove(_ view: AnyObject) {
-        let v = view as! MockView
-        subviews.removeAll { $0 === v }
+        allSubviews.removeAll { $0 === view }
     }
 
     func mountMove(_ view: AnyObject, to index: Int) {
-        let v = view as! MockView
-        subviews.removeAll { $0 === v }
-        subviews.insert(v, at: min(index, subviews.count))
+        allSubviews.removeAll { $0 === view }
+        allSubviews.insert(view, at: min(index, allSubviews.count))
     }
 
     func mountApplyFrame(_ frame: CGRect, to view: AnyObject) {
-        let v = view as! MockView
-        v.frame = frame
+        if let v = view as? MockView {
+            v.frame = frame
+        }
     }
 }
 
@@ -280,4 +279,156 @@ private struct MockBoxView: View, Sendable {
     mountView.render(resultNoVIP!, reusePool: pool)
     #expect(mountView.mountedCount == 3)
     #expect(pool.totalCount == 2)
+}
+
+// MARK: - 6. 回归测试：包装器透传 .viewID / 嵌套 .onTap Z-Order / 空 reuseID 跳过复用池
+
+@Test @MainActor func wrappedExplicitViewIDPreservesIdentityAcrossReordering() {
+    let counter = MakeCounter()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    func makeWrappedList(_ items: [String]) -> some View {
+        VStack(spacing: 4) {
+            for item in items {
+                MockBoxView(width: 100, height: 20, reuseID: "wrapped-row", value: item, make: make)
+                    .viewID(item)
+                    .padding(4)
+                    .background(0xFFFFFF, cornerRadius: 6)
+            }
+        }
+    }
+
+    engine.mount(makeWrappedList(["alpha", "beta"]).layout(in: .atMost(width: 200)), in: host)
+    #expect(counter.count == 2)
+    #expect(host.allSubviews.count == 4)
+    let alphaBg = host.allSubviews[0]
+    let alphaView = host.subviews.first { $0.lastValue == "alpha" }
+    let betaBg = host.allSubviews[2]
+    let betaView = host.subviews.first { $0.lastValue == "beta" }
+    #expect(alphaView != nil)
+    #expect(betaView != nil)
+
+    engine.mount(makeWrappedList(["beta", "alpha"]).layout(in: .atMost(width: 200)), in: host)
+    #expect(counter.count == 2)
+    #expect(host.allSubviews.count == 4)
+    #expect(host.allSubviews[0] === betaBg)
+    #expect(host.allSubviews[2] === alphaBg)
+    let alphaAfter = host.subviews.first { $0.lastValue == "alpha" }
+    let betaAfter = host.subviews.first { $0.lastValue == "beta" }
+    #expect(alphaAfter === alphaView)
+    #expect(betaAfter === betaView)
+    #expect((betaAfter?.frame.minY ?? 999) < (alphaAfter?.frame.minY ?? 0))
+}
+
+@Test func nestedOnTapPlacesInnerControlAboveOuterControl() {
+    let tree = VStack(spacing: 8) {
+        Text("Outer", fontSize: 14)
+        Text("Inner Button", fontSize: 13)
+            .padding(6)
+            .background(0x2563EB, cornerRadius: 8)
+            .onTap(accessibilityLabel: "Inner") {}
+    }
+    .padding(12)
+    .background(0xFFFFFF, cornerRadius: 12)
+    .onTap(accessibilityLabel: "Outer") {}
+
+    let result = tree.layout(in: .atMost(width: 200))
+    var tapFrames: [CGRect] = []
+    result.visitFrames(scale: 2) { rect, payload in
+        if let spec = payload as? MountSpec, spec.reuseID == "ViewCompose.TapControl" {
+            tapFrames.append(rect)
+        }
+    }
+
+    #expect(tapFrames.count == 2)
+    // 外层 TapControl 在前（底层），内层按钮 TapControl 在后（顶层），避免父级吞掉子级点击
+    #expect(tapFrames[0].height > tapFrames[1].height)
+
+    // 同时验证高亮遮罩层位于背景之上，确保不透明背景之上仍可见按下反馈
+    var orderedReuseIDs: [String] = []
+    result.visitFrames(scale: 2) { _, payload in
+        if let spec = payload as? MountSpec {
+            orderedReuseIDs.append(spec.reuseID)
+        }
+    }
+    let firstBg = orderedReuseIDs.firstIndex(of: "ViewCompose.StyledBox") ?? -1
+    let lastHighlight = orderedReuseIDs.lastIndex(of: "ViewCompose.TapHighlight") ?? -1
+    #expect(firstBg >= 0 && lastHighlight > firstBg)
+}
+
+@Test @MainActor func emptyReuseIDSkipsViewReusePool() {
+    let counter = MakeCounter()
+    let pool = ViewReusePool()
+    let host = MockHost()
+    let engine = MountEngine()
+    let persistent = counter.next()
+
+    let view = MountLeaf(
+        measure: FixedSize(width: 120, height: 80),
+        reuseID: "",
+        make: { persistent },
+        update: { _, _ in }
+    )
+
+    engine.mount(view.layout(in: .atMost(width: 200)), in: host, reusePool: pool)
+    #expect(host.subviews.count == 1)
+    #expect(host.subviews[0] === persistent)
+    #expect(pool.totalCount == 0)
+
+    engine.unmountAll(from: host, reusePool: pool)
+    #expect(host.subviews.isEmpty)
+    #expect(pool.totalCount == 0)
+}
+
+@Test @MainActor func imagePrimitiveAndDynamicComposeColorMountCleanly() {
+    let dynamicBg = ComposeColor.dynamic(light: 0xFFFFFF, dark: 0x0F172A)
+    let card = HStack(spacing: 8, alignment: .center) {
+        Image(systemName: "sparkles", pointSize: 18, weight: .semibold, tint: .hex(0x2563EB), accessibilityLabel: "Sparkles")
+            .size(width: 24, height: 24)
+        Text("Dark Mode Ready", fontSize: 15, weight: .semibold, color: .label)
+    }
+    .padding(12)
+    .background(dynamicBg, cornerRadius: 12, border: .separator)
+
+    let result = card.layout(in: .atMost(width: 260))
+    var reuseIDs: [String] = []
+    result.visitFrames(scale: 2) { _, payload in
+        if let spec = payload as? MountSpec {
+            reuseIDs.append(spec.reuseID)
+        }
+    }
+    #expect(reuseIDs == ["ViewCompose.StyledBox", "ViewCompose.Image", "ViewCompose.Text"])
+
+    let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
+    mountView.render(result)
+    #expect(mountView.mountedCount == 3)
+}
+
+@Test @MainActor func lazyListBridgesToDeclarativeViewAndReusesMountedRows() {
+    let heights = Array(repeating: CGFloat(60), count: 500)
+    let index = HeightIndex(heights: heights, spacing: 0)
+    let pool = ViewReusePool()
+    let mountView = LayoutMountView(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+
+    let listPage1 = LazyList(heightIndex: index, viewport: 0...179) { i in
+        Text("Row #\(i)", fontSize: 14, color: .label)
+            .padding(10)
+            .background(.systemBackground, cornerRadius: 8)
+            .viewID("row-\(i)")
+    }
+    mountView.render(listPage1.layout(in: .fixed(width: 300)), reusePool: pool)
+    // 视口 [0, 179] 仅挂载 3 行（每行背景 + 文本 = 6 个视图）
+    #expect(mountView.mountedCount == 6)
+
+    let listPage2 = LazyList(heightIndex: index, viewport: 600...779) { i in
+        Text("Row #\(i)", fontSize: 14, color: .label)
+            .padding(10)
+            .background(.systemBackground, cornerRadius: 8)
+            .viewID("row-\(i)")
+    }
+    mountView.render(listPage2.layout(in: .fixed(width: 300)), reusePool: pool)
+    #expect(mountView.mountedCount == 6)
+    #expect(pool.totalCount == 0)
 }

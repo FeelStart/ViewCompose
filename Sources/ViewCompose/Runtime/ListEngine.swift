@@ -206,7 +206,7 @@ public struct HeightIndex: Sendable {
         }
     }
 
-    /// 第一个满足 (offset(i) + height(i)) >= y 的索引
+    /// 第一个满足 (offset(i) + height(i)) > y 的索引
     private static func firstIndexWhereBottomReaches(
         _ y: CGFloat,
         in node: Node,
@@ -220,7 +220,7 @@ public struct HeightIndex: Sendable {
             for (offset, h) in heights.enumerated() {
                 let idx = prefixCount + offset
                 let bottom = acc + spacing * CGFloat(idx) + h
-                if bottom >= y {
+                if bottom > y {
                     return idx
                 }
                 acc += h
@@ -234,7 +234,7 @@ public struct HeightIndex: Sendable {
                 if childCount > 0 {
                     // 子树最后一个条目的底部位置
                     let lastBottom = pHeight + child.itemHeightSum + spacing * CGFloat(pCount + childCount - 1)
-                    if lastBottom >= y {
+                    if lastBottom > y {
                         return firstIndexWhereBottomReaches(y, in: child, spacing: spacing, prefixCount: pCount, prefixHeight: pHeight)
                     }
                 }
@@ -484,26 +484,28 @@ public enum ScrollAnchorResolver {
     }
 }
 
-// MARK: - LazyList（按需虚拟化布局容器，零 Core 侵入）
+// MARK: - LazyList（按需虚拟化布局容器，同时支持 Layout 与声明式 View，零 Core 侵入）
 
-public struct LazyList<ItemLayout: Layout>: Layout {
+public struct LazyList<Item> {
     public var heightIndex: HeightIndex
     public var viewport: ClosedRange<CGFloat>
     public var overscan: CGFloat
-    public var makeItem: @Sendable (Int) -> ItemLayout
+    public var makeItem: @Sendable (Int) -> Item
 
     public init(
         heightIndex: HeightIndex,
         viewport: ClosedRange<CGFloat>,
         overscan: CGFloat = 0,
-        makeItem: @escaping @Sendable (Int) -> ItemLayout
+        makeItem: @escaping @Sendable (Int) -> Item
     ) {
         self.heightIndex = heightIndex
         self.viewport = viewport
         self.overscan = max(0, overscan)
         self.makeItem = makeItem
     }
+}
 
+extension LazyList: Layout where Item: Layout {
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let totalHeight = heightIndex.totalHeight
@@ -537,4 +539,58 @@ public struct LazyList<ItemLayout: Layout>: Layout {
     }
 }
 
-extension LazyList: Sendable where ItemLayout: Sendable {}
+private struct _LazyListViewLayout<Item: View>: Layout {
+    let id: ViewID
+    let heightIndex: HeightIndex
+    let viewport: ClosedRange<CGFloat>
+    let overscan: CGFloat
+    let makeItem: (Int) -> Item
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        if Task.isCancelled { return LayoutResult() }
+        let totalHeight = heightIndex.totalHeight
+        let containerWidth = constraints.maxWidth.isFinite ? constraints.maxWidth : constraints.minWidth
+        let finalSize = constraints.constrain(CGSize(width: containerWidth, height: totalHeight))
+
+        let expanded = (viewport.lowerBound - overscan)...(viewport.upperBound + overscan)
+        let range = heightIndex.visibleRange(in: expanded)
+        guard !range.isEmpty else {
+            return LayoutResult(frame: CGRect(origin: .zero, size: finalSize))
+        }
+
+        var placed: [LayoutResult] = []
+        placed.reserveCapacity(range.count)
+
+        let itemConstraints = SizeConstraints(
+            minWidth: finalSize.width,
+            maxWidth: finalSize.width,
+            minHeight: 0,
+            maxHeight: .infinity
+        )
+
+        for idx in range {
+            if Task.isCancelled { return LayoutResult() }
+            let view = makeItem(idx)
+            let childID = _resolveExplicitViewID(view, base: id) ?? id.child(idx)
+            var childResult = _lowerView(view, id: childID).layout(in: itemConstraints)
+            childResult.frame.origin = CGPoint(x: 0, y: heightIndex.offset(at: idx))
+            placed.append(childResult)
+        }
+
+        return LayoutResult(frame: CGRect(origin: .zero, size: finalSize), children: placed)
+    }
+}
+
+extension LazyList: View, _ViewLowering where Item: View {
+    func _makeLayout(id: ViewID) -> any Layout {
+        _LazyListViewLayout(
+            id: id,
+            heightIndex: heightIndex,
+            viewport: viewport,
+            overscan: overscan,
+            makeItem: makeItem
+        )
+    }
+}
+
+extension LazyList: Sendable where Item: Sendable {}

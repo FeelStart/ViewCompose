@@ -97,8 +97,14 @@ protocol _ViewChildrenProvider {
     func _collectViewLayouts(id: ViewID, into buffer: inout [any Layout])
 }
 
-/// 标记节点已通过 `.viewID(_:)` 提供显式身份，容器派发子 ID 时跳过按位置下标混入。
-protocol _ExplicitViewID {}
+/// 标记节点已通过 `.viewID(_:)` 提供显式身份，允许外层包装器透明透传显式身份以跳过位置下标混入。
+protocol _ExplicitViewID {
+    func _resolveExplicitViewID(base: ViewID) -> ViewID?
+}
+
+func _resolveExplicitViewID(_ view: any View, base: ViewID) -> ViewID? {
+    (view as? any _ExplicitViewID)?._resolveExplicitViewID(base: base)
+}
 
 /// 允许元数据/样式包装器透明透传权重，避免修饰器顺序导致 `.weight()` 失效
 protocol _TransparentLayoutWrapper {

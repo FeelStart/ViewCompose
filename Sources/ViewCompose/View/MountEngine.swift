@@ -1,15 +1,41 @@
 import CoreGraphics
+import Foundation
 import LayoutCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
-// MARK: - 跨 Cell 共享视图复用池（按 reuseID 分桶）
+// MARK: - 跨 Cell 共享视图复用池（按 reuseID 分桶，响应内存警告自动清空）
 
 @MainActor
 public final class ViewReusePool {
     private var buckets: [String: [AnyObject]] = [:]
     public let maxPerReuseID: Int
+    #if canImport(UIKit)
+    private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+    #endif
 
     public init(maxPerReuseID: Int = 64) {
         self.maxPerReuseID = max(1, maxPerReuseID)
+        #if canImport(UIKit)
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.drain()
+            }
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let observer = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        #endif
     }
 
     public func dequeue(reuseID: String, make: () -> AnyObject) -> AnyObject {

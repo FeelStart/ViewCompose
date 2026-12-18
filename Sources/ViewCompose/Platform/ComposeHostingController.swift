@@ -22,7 +22,18 @@ open class ComposeHostingController: UIViewController {
         case sync(ReactiveLayoutDriver)
     }
 
+    @MainActor
+    private final class _ScrollProxy: NSObject, UIScrollViewDelegate {
+        weak var owner: ComposeHostingController?
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            owner?.remountVisibleRegionIfNeeded()
+        }
+    }
+
     public let scrollable: Bool
+    /// 开启增量挂载（Incremental Mount）：仅在 `scrollable == true` 时生效，滚动时按视口裁剪挂载子树。
+    public let incrementalMount: Bool
+    public var incrementalMountOverscan: CGFloat = 200
     public let reusePool: ViewReusePool
     public let mountView = LayoutMountView()
     public let scrollView = UIScrollView()
@@ -31,11 +42,14 @@ open class ComposeHostingController: UIViewController {
     private let onCommit: (@MainActor (ComposeCommitMetrics) -> Void)?
     private var driver: Driver?
     private var lastConstraints: SizeConstraints?
+    private var lastResult: LayoutResult?
+    private let scrollProxy = _ScrollProxy()
     private var commitCount = 0
 
     /// 异步模式（推荐）：默认首帧同步提交消除白屏闪烁，后续 `@Observable` 变更自动在后台 Single-Flight 求解并 Diff 挂载。
     public init<V: View & Sendable>(
         scrollable: Bool = true,
+        incrementalMount: Bool = false,
         rootID: ViewID = .root,
         reusePool: ViewReusePool = ViewReusePool(),
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
@@ -45,6 +59,7 @@ open class ComposeHostingController: UIViewController {
         @ViewBuilder content: @escaping @MainActor () -> V
     ) {
         self.scrollable = scrollable
+        self.incrementalMount = incrementalMount
         self.reusePool = reusePool
         self.onCommit = onCommit
         self.makeDriver = { constraints, onUpdate in
@@ -95,6 +110,10 @@ open class ComposeHostingController: UIViewController {
         view.backgroundColor = .systemGroupedBackground
         if scrollable {
             scrollView.alwaysBounceVertical = true
+            if incrementalMount {
+                scrollProxy.owner = self
+                scrollView.delegate = scrollProxy
+            }
             scrollView.addSubview(mountView)
             view.addSubview(scrollView)
         } else {

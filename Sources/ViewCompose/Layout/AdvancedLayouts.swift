@@ -102,15 +102,31 @@ extension FlowLayout: Layout where Content: Layout {
         for (rowIdx, row) in rows.enumerated() {
             if rowIdx > 0 { y += verticalSpacing }
             var x: CGFloat = 0
-            for (colIdx, var item) in row.items.enumerated() {
-                if colIdx > 0 { x += horizontalSpacing }
-                let offsetY = rowAlignment.offset(childHeight: item.frame.height, containerHeight: row.height)
-                item.frame.origin = CGPoint(x: x, y: y + offsetY)
-                x += item.frame.width
-                placed.append(item)
+            if rowAlignment == .firstBaseline {
+                let baselines = row.items.map { _resolveFirstBaseline(of: $0) ?? $0.frame.height }
+                let maxBaseline = baselines.max() ?? 0
+                var rowHeight = row.height
+                for (colIdx, var item) in row.items.enumerated() {
+                    if colIdx > 0 { x += horizontalSpacing }
+                    let offsetY = maxBaseline - baselines[colIdx]
+                    item.frame.origin = CGPoint(x: x, y: y + offsetY)
+                    x += item.frame.width
+                    rowHeight = max(rowHeight, offsetY + item.frame.height)
+                    placed.append(item)
+                }
+                contentWidth = max(contentWidth, row.width)
+                y += rowHeight
+            } else {
+                for (colIdx, var item) in row.items.enumerated() {
+                    if colIdx > 0 { x += horizontalSpacing }
+                    let offsetY = rowAlignment.offset(childHeight: item.frame.height, containerHeight: row.height)
+                    item.frame.origin = CGPoint(x: x, y: y + offsetY)
+                    x += item.frame.width
+                    placed.append(item)
+                }
+                contentWidth = max(contentWidth, row.width)
+                y += row.height
             }
-            contentWidth = max(contentWidth, row.width)
-            y += row.height
         }
 
         let finalSize = constraints.constrain(CGSize(width: contentWidth, height: y))

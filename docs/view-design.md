@@ -216,7 +216,7 @@ cell.mountView.render(result, reusePool: sharedPool)
 ### 4 条底线铁律
 1. **正交不混血**：`View` 绝不继承 `Layout`；`LayoutCore` 保持纯几何零感知。
 2. **`update` 必须幂等、`onRecycle` 清理副作用**：从 `ViewReusePool` 弹出的视图带有上一条数据的旧状态，`update` 必须覆盖所有可变属性与回调闭包；涉及异步加载、动画或计时器的组件通过 `onRecycle` 在视图移除/入池前及时取消。
-3. **纯布局容器零视图开销**：`HStack / VStack / ZStack / FlowLayout / WaterfallLayout / Padding` 不生成任何真实 `UIView`，仅真正需要绘制或交互的叶子/修饰节点产出 `MountSpec`（当前 `.background` 产出 1 个背景层，`.onTap` 产出底层命中层 + 顶层非拦截高亮层以保证嵌套点击与不透明背景反馈；后续可视压测需要演进样式合并协议）。
+3. **纯布局容器零视图开销、装饰层走纯 `CALayer`、点击走宿主统一 Hit-Test**：`HStack / VStack / ZStack / FlowLayout / WaterfallLayout / Padding` 不生成任何原生视图；`ColorView` 与 `.background` 直接挂载纯 `CALayer` 并响应深浅色切换；`.onTap` 通过宿主 `LayoutMountView` 逆序命中测试与临时高亮层处理，零常驻点击/高亮视图（一个可点击圆角文本卡片仅挂载 1 个 `UIView` + 1 个 `CALayer`）。
 4. **克制状态范围**：不内置复杂的局部 `@State` 依赖图，统一配合 Swift `@Observable` 与单向数据流驱动卡片级重算 + `MountEngine` 细粒度 Diff。
 
 ### 公共契约与并发边界

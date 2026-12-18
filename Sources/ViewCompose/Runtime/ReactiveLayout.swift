@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import LayoutCore
 import Observation
 import os
@@ -9,6 +10,55 @@ public enum InitialLayoutMode: Hashable, Sendable {
     case syncFirstFrame
     /// 含首帧在内的全部求解均在后台线程执行
     case async
+}
+
+/// `@Observable` 变更合批策略
+public enum LayoutCoalescingMode: Hashable, Sendable {
+    /// 在下一个 MainActor 调度周期立即合批重算（适合单元测试或无 RunLoop 场景）
+    case immediate
+    /// 对齐主线程 RunLoop `.beforeWaiting`（CoreAnimation 帧提交前，类 Android `Choreographer`），
+    /// 同帧内多次状态变更最多触发一次布局提交，且空闲时零唤醒。
+    case beforeCommit
+}
+
+/// 单次触发的 RunLoop 帧提交前合批器：仅在脏标时注册 `.beforeWaiting` 观察者，空闲零开销。
+@MainActor
+private final class _FrameCoalescer {
+    private var observer: CFRunLoopObserver?
+    private var pendingAction: (@MainActor () -> Void)?
+
+    func schedule(_ action: @escaping @MainActor () -> Void) {
+        pendingAction = action
+        guard observer == nil else { return }
+        let created = CFRunLoopObserverCreateWithHandler(
+            kCFAllocatorDefault,
+            CFRunLoopActivity.beforeWaiting.rawValue,
+            false,
+            0
+        ) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                self?.flush()
+            }
+        }
+        observer = created
+        if let created {
+            CFRunLoopAddObserver(CFRunLoopGetMain(), created, .commonModes)
+        }
+    }
+
+    func cancel() {
+        pendingAction = nil
+        if let observer {
+            CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+            self.observer = nil
+        }
+    }
+
+    private func flush() {
+        let action = pendingAction
+        cancel()
+        action?()
+    }
 }
 
 /// 线程安全停止标志：允许 `deinit` 同步止损，消除异步 `Task { @MainActor in stop() }` 竞态窗口。
@@ -28,19 +78,23 @@ final class _AtomicStopFlag: Sendable {
 public final class ReactiveLayoutDriver {
     private var constraints: SizeConstraints
     private let build: @MainActor () -> any Layout
+    private let coalescingMode: LayoutCoalescingMode
     private let onUpdate: @MainActor (LayoutResult) -> Void
 
     private let stopFlag = _AtomicStopFlag()
+    private let frameCoalescer = _FrameCoalescer()
     private var isRebuildScheduled = false
     private var pendingTask: Task<Void, Never>?
     public private(set) var latestResult: LayoutResult?
 
     public init<L: Layout>(
         constraints: SizeConstraints,
+        coalescingMode: LayoutCoalescingMode = .immediate,
         @LayoutBuilder build: @escaping @MainActor () -> L,
         onUpdate: @escaping @MainActor (LayoutResult) -> Void
     ) {
         self.constraints = constraints
+        self.coalescingMode = coalescingMode
         self.build = { build() }
         self.onUpdate = onUpdate
         evaluateAndTrack()
@@ -49,10 +103,12 @@ public final class ReactiveLayoutDriver {
     public init<V: View>(
         constraints: SizeConstraints,
         rootID: ViewID = .root,
+        coalescingMode: LayoutCoalescingMode = .immediate,
         @ViewBuilder view: @escaping @MainActor () -> V,
         onUpdate: @escaping @MainActor (LayoutResult) -> Void
     ) {
         self.constraints = constraints
+        self.coalescingMode = coalescingMode
         self.build = { _LoweredSyncView(view: view(), rootID: rootID) }
         self.onUpdate = onUpdate
         evaluateAndTrack()
@@ -75,6 +131,7 @@ public final class ReactiveLayoutDriver {
     public func stop() {
         stopFlag.markStopped()
         isRebuildScheduled = false
+        frameCoalescer.cancel()
         pendingTask?.cancel()
         pendingTask = nil
     }
@@ -86,6 +143,7 @@ public final class ReactiveLayoutDriver {
     private func evaluateAndTrack() {
         guard !stopFlag.isStopped else { return }
         isRebuildScheduled = false
+        frameCoalescer.cancel()
         let activeConstraints = constraints
         let result = withObservationTracking {
             build().layout(in: activeConstraints)
@@ -103,9 +161,17 @@ public final class ReactiveLayoutDriver {
     private func scheduleCoalescedRebuild() {
         guard !stopFlag.isStopped, !isRebuildScheduled else { return }
         isRebuildScheduled = true
-        pendingTask = Task { @MainActor [weak self] in
-            guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
-            self.evaluateAndTrack()
+        switch coalescingMode {
+        case .immediate:
+            pendingTask = Task { @MainActor [weak self] in
+                guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
+                self.evaluateAndTrack()
+            }
+        case .beforeCommit:
+            frameCoalescer.schedule { [weak self] in
+                guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
+                self.evaluateAndTrack()
+            }
         }
     }
 }
@@ -123,9 +189,11 @@ public final class AsyncReactiveLayoutDriver {
     private let captureSnapshot: @MainActor (@escaping @Sendable () -> Void) -> Snapshot
     private let scheduler: AsyncLayoutScheduler
     private let priority: TaskPriority
+    private let coalescingMode: LayoutCoalescingMode
     private let onUpdate: @MainActor (LayoutResult) -> Void
 
     private let stopFlag = _AtomicStopFlag()
+    private let frameCoalescer = _FrameCoalescer()
     private var isRebuildScheduled = false
     private var rebuildTask: Task<Void, Never>?
     private var layoutTask: Task<Void, Never>?
@@ -136,12 +204,14 @@ public final class AsyncReactiveLayoutDriver {
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
         initialLayoutMode: InitialLayoutMode = .async,
+        coalescingMode: LayoutCoalescingMode = .immediate,
         @LayoutBuilder build: @escaping @MainActor () -> L,
         onUpdate: @escaping @MainActor (LayoutResult) -> Void
     ) {
         self.constraints = constraints
         self.scheduler = scheduler
         self.priority = priority
+        self.coalescingMode = coalescingMode
         self.onUpdate = onUpdate
         self.captureSnapshot = { onChange in
             let snapshot: L = withObservationTracking {
@@ -167,12 +237,14 @@ public final class AsyncReactiveLayoutDriver {
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
         initialLayoutMode: InitialLayoutMode = .async,
+        coalescingMode: LayoutCoalescingMode = .immediate,
         @ViewBuilder view: @escaping @MainActor () -> V,
         onUpdate: @escaping @MainActor (LayoutResult) -> Void
     ) {
         self.constraints = constraints
         self.scheduler = scheduler
         self.priority = priority
+        self.coalescingMode = coalescingMode
         self.onUpdate = onUpdate
         self.captureSnapshot = { onChange in
             let snapshot: V = withObservationTracking {
@@ -201,6 +273,7 @@ public final class AsyncReactiveLayoutDriver {
     public func stop() {
         stopFlag.markStopped()
         isRebuildScheduled = false
+        frameCoalescer.cancel()
         rebuildTask?.cancel()
         rebuildTask = nil
         layoutTask?.cancel()
@@ -216,6 +289,7 @@ public final class AsyncReactiveLayoutDriver {
     private func captureAndDispatch(synchronous: Bool) {
         guard !stopFlag.isStopped else { return }
         isRebuildScheduled = false
+        frameCoalescer.cancel()
         let flag = stopFlag
         let snapshot = captureSnapshot { [weak self] in
             guard !flag.isStopped else { return }
@@ -252,9 +326,17 @@ public final class AsyncReactiveLayoutDriver {
     private func scheduleCoalescedCapture() {
         guard !stopFlag.isStopped, !isRebuildScheduled else { return }
         isRebuildScheduled = true
-        rebuildTask = Task { @MainActor [weak self] in
-            guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
-            self.captureAndDispatch(synchronous: false)
+        switch coalescingMode {
+        case .immediate:
+            rebuildTask = Task { @MainActor [weak self] in
+                guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
+                self.captureAndDispatch(synchronous: false)
+            }
+        case .beforeCommit:
+            frameCoalescer.schedule { [weak self] in
+                guard let self, !self.stopFlag.isStopped, self.isRebuildScheduled else { return }
+                self.captureAndDispatch(synchronous: false)
+            }
         }
     }
 }

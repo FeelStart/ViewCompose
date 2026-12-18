@@ -46,7 +46,7 @@ open class ComposeHostingController: UIViewController {
     private let scrollProxy = _ScrollProxy()
     private var commitCount = 0
 
-    /// 异步模式（推荐）：默认首帧同步提交消除白屏闪烁，后续 `@Observable` 变更自动在后台 Single-Flight 求解并 Diff 挂载。
+    /// 异步模式（推荐）：默认首帧同步提交消除白屏闪烁，后续 `@Observable` 变更按帧提交前合批并在后台 Single-Flight 求解。
     public init<V: View & Sendable>(
         scrollable: Bool = true,
         incrementalMount: Bool = false,
@@ -55,6 +55,7 @@ open class ComposeHostingController: UIViewController {
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
         initialLayoutMode: InitialLayoutMode = .syncFirstFrame,
+        coalescingMode: LayoutCoalescingMode = .beforeCommit,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> V
     ) {
@@ -69,6 +70,7 @@ open class ComposeHostingController: UIViewController {
                 scheduler: scheduler,
                 priority: priority,
                 initialLayoutMode: initialLayoutMode,
+                coalescingMode: coalescingMode,
                 view: content,
                 onUpdate: onUpdate
             ))
@@ -82,6 +84,7 @@ open class ComposeHostingController: UIViewController {
         incrementalMount: Bool = false,
         rootID: ViewID = .root,
         reusePool: ViewReusePool = ViewReusePool(),
+        coalescingMode: LayoutCoalescingMode = .beforeCommit,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder synchronousContent: @escaping @MainActor () -> V
     ) {
@@ -93,6 +96,7 @@ open class ComposeHostingController: UIViewController {
             .sync(ReactiveLayoutDriver(
                 constraints: constraints,
                 rootID: rootID,
+                coalescingMode: coalescingMode,
                 view: synchronousContent,
                 onUpdate: onUpdate
             ))
@@ -241,6 +245,7 @@ open class ComposeHostingController: NSViewController {
         scheduler: AsyncLayoutScheduler = AsyncLayoutScheduler(),
         priority: TaskPriority = .userInitiated,
         initialLayoutMode: InitialLayoutMode = .syncFirstFrame,
+        coalescingMode: LayoutCoalescingMode = .beforeCommit,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder content: @escaping @MainActor () -> V
     ) {
@@ -254,6 +259,7 @@ open class ComposeHostingController: NSViewController {
                 scheduler: scheduler,
                 priority: priority,
                 initialLayoutMode: initialLayoutMode,
+                coalescingMode: coalescingMode,
                 view: content,
                 onUpdate: onUpdate
             ))
@@ -265,6 +271,7 @@ open class ComposeHostingController: NSViewController {
         scrollable: Bool = true,
         rootID: ViewID = .root,
         reusePool: ViewReusePool = ViewReusePool(),
+        coalescingMode: LayoutCoalescingMode = .beforeCommit,
         onCommit: (@MainActor (ComposeCommitMetrics) -> Void)? = nil,
         @ViewBuilder synchronousContent: @escaping @MainActor () -> V
     ) {
@@ -275,6 +282,7 @@ open class ComposeHostingController: NSViewController {
             .sync(ReactiveLayoutDriver(
                 constraints: constraints,
                 rootID: rootID,
+                coalescingMode: coalescingMode,
                 view: synchronousContent,
                 onUpdate: onUpdate
             ))

@@ -322,40 +322,40 @@ private struct MockBoxView: View, Sendable {
     #expect((betaAfter?.frame.minY ?? 999) < (alphaAfter?.frame.minY ?? 0))
 }
 
-@Test func nestedOnTapPlacesInnerControlAboveOuterControl() {
+@Test @MainActor func nestedOnTapDispatchesInnerFirstWithZeroExtraViews() {
+    final class HitRecorder: @unchecked Sendable {
+        var hits: [String] = []
+    }
+    let recorder = HitRecorder()
+
     let tree = VStack(spacing: 8) {
         Text("Outer", fontSize: 14)
         Text("Inner Button", fontSize: 13)
             .padding(6)
             .background(0x2563EB, cornerRadius: 8)
-            .onTap(accessibilityLabel: "Inner") {}
+            .onTap(accessibilityLabel: "Inner") { recorder.hits.append("inner") }
     }
     .padding(12)
     .background(0xFFFFFF, cornerRadius: 12)
-    .onTap(accessibilityLabel: "Outer") {}
+    .onTap(accessibilityLabel: "Outer") { recorder.hits.append("outer") }
 
     let result = tree.layout(in: .atMost(width: 200))
-    var tapFrames: [CGRect] = []
-    result.visitFrames(scale: 2) { rect, payload in
-        if let spec = payload as? MountSpec, spec.reuseID == "ViewCompose.TapControl" {
-            tapFrames.append(rect)
-        }
-    }
+    let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
+    mountView.render(result)
 
-    #expect(tapFrames.count == 2)
-    // 外层 TapControl 在前（底层），内层按钮 TapControl 在后（顶层），避免父级吞掉子级点击
-    #expect(tapFrames[0].height > tapFrames[1].height)
+    // 2 个背景走纯 CALayer，2 个 .onTap 走宿主命中区（零额外原生控件）：
+    // 总挂载 4 个图元（2 CALayer + 2 Text），但真实原生视图仅 2 个！
+    #expect(mountView.mountedCount == 4)
+    #expect(mountView.mountedViewCount == 2)
+    #expect(mountView.tapRegionCount == 2)
 
-    // 同时验证高亮遮罩层位于背景之上，确保不透明背景之上仍可见按下反馈
-    var orderedReuseIDs: [String] = []
-    result.visitFrames(scale: 2) { _, payload in
-        if let spec = payload as? MountSpec, let reuseID = spec.reuseID {
-            orderedReuseIDs.append(reuseID)
-        }
-    }
-    let firstBg = orderedReuseIDs.firstIndex(of: "ViewCompose.StyledBox") ?? -1
-    let lastHighlight = orderedReuseIDs.lastIndex(of: "ViewCompose.TapHighlight") ?? -1
-    #expect(firstBg >= 0 && lastHighlight > firstBg)
+    // 命中顶部 Outer 文本区域 -> 触发 outer
+    #expect(mountView.dispatchTap(at: CGPoint(x: 20, y: 16)) == true)
+    // 命中下方 Inner Button 区域 -> 内层优先于外层触发 inner
+    #expect(mountView.dispatchTap(at: CGPoint(x: 30, y: result.frame.height - 20)) == true)
+    // 命中界外 -> 返回 false
+    #expect(mountView.dispatchTap(at: CGPoint(x: 999, y: 999)) == false)
+    #expect(recorder.hits == ["outer", "inner"])
 }
 
 @Test @MainActor func nilReuseIDSkipsPoolAndInvokesOnRecycleHook() {
@@ -419,6 +419,8 @@ private struct MockBoxView: View, Sendable {
     let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
     mountView.render(result)
     #expect(mountView.mountedCount == 3)
+    // 背景使用纯 CALayer，真实原生子视图仅 Image + Text = 2
+    #expect(mountView.mountedViewCount == 2)
 }
 
 @Test @MainActor func lazyListBridgesToDeclarativeViewAndReusesMountedRows() {

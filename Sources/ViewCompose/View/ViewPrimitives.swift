@@ -553,28 +553,15 @@ private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         var r = child.layout(in: constraints)
         r.frame.origin = .zero
-        let highlightLink = _TapHighlightLink()
-        // 点击命中层置于子节点之下：装饰性子视图不拦截事件，内层嵌套 .onTap 或原生按钮天然优先命中；
-        // 高亮反馈层置于子节点之上且不拦截事件，确保不透明背景之上仍可见圆角按下态。
-        let tapChild = LayoutResult(
-            frame: CGRect(origin: .zero, size: r.frame.size),
-            payload: _makeTapControlSpec(
-                id: id.branch(2),
-                cornerRadius: cornerRadius,
-                accessibilityLabel: accessibilityLabel,
-                highlightLink: highlightLink,
-                action: action
-            )
+        // 将命中区域挂在父节点 payload 上：前序遍历时外层在前、内层在后，
+        // 宿主逆序命中天然保证内层 .onTap 优先于外层，且零额外 UIView / NSView 开销。
+        let tapSpec = _TapRegionSpec(
+            id: id.branch(2),
+            cornerRadius: cornerRadius,
+            accessibilityLabel: accessibilityLabel,
+            action: action
         )
-        let highlightChild = LayoutResult(
-            frame: CGRect(origin: .zero, size: r.frame.size),
-            payload: _makeTapHighlightSpec(
-                id: id.branch(3),
-                cornerRadius: cornerRadius,
-                highlightLink: highlightLink
-            )
-        )
-        return LayoutResult(frame: CGRect(origin: .zero, size: r.frame.size), children: [tapChild, r, highlightChild])
+        return LayoutResult(frame: CGRect(origin: .zero, size: r.frame.size), children: [r], payload: tapSpec)
     }
 }
 
@@ -671,23 +658,25 @@ private final class _CoreTextDisplayView: UIView {
 }
 
 @MainActor
-private final class _StyledBoxView: UIView {
-    var borderColorValue: UIColor? {
-        didSet { updateBorderColor() }
+protocol _DynamicColorLayer: AnyObject {
+    func applyDynamicColors(for traitCollection: UITraitCollection)
+}
+
+/// 纯 `CALayer` 样式盒（零 `UIView` 响应链开销，支持深浅色动态解析与 `ViewReusePool` 复用）。
+@MainActor
+private final class _StyledBoxLayer: CALayer, _DynamicColorLayer {
+    var fillUIColor: UIColor?
+    var borderUIColor: UIColor?
+    var borderWidthValue: CGFloat = 0
+
+    override func action(forKey event: String) -> (any CAAction)? {
+        nil
     }
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
-            self.updateBorderColor()
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private func updateBorderColor() {
-        layer.borderColor = borderColorValue?.resolvedColor(with: traitCollection).cgColor
+    func applyDynamicColors(for traitCollection: UITraitCollection) {
+        backgroundColor = fillUIColor?.resolvedColor(with: traitCollection).cgColor
+        borderColor = borderUIColor?.resolvedColor(with: traitCollection).cgColor
+        borderWidth = borderUIColor != nil ? borderWidthValue : 0
     }
 }
 
@@ -696,101 +685,18 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
         id: id,
         reuseID: "ViewCompose.StyledBox",
         stateKey: AnyHashableSendable(style),
-        make: { _StyledBoxView() },
+        make: { _StyledBoxLayer() },
         update: { obj, _ in
-            guard let v = obj as? _StyledBoxView else { return }
-            v.backgroundColor = style.fillColor?.uiColor ?? .clear
-            v.layer.cornerRadius = style.cornerRadius
-            v.borderColorValue = style.borderColor?.uiColor
-            v.layer.borderWidth = style.borderColor != nil ? style.borderWidth : 0
-            v.alpha = style.alpha
-        }
-    )
-}
-
-private final class _TapHighlightLink: @unchecked Sendable {
-    @MainActor weak var overlay: _TapHighlightOverlay?
-}
-
-@MainActor
-private final class _TapHighlightOverlay: UIView {
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        backgroundColor = .clear
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setHighlighted(_ highlighted: Bool) {
-        backgroundColor = highlighted ? UIColor.black.withAlphaComponent(0.08) : .clear
-    }
-}
-
-private func _makeTapHighlightSpec(
-    id: ViewID,
-    cornerRadius: CGFloat,
-    highlightLink: _TapHighlightLink
-) -> MountSpec {
-    MountSpec(
-        id: id,
-        reuseID: "ViewCompose.TapHighlight",
-        make: { _TapHighlightOverlay() },
-        update: { obj, _ in
-            guard let overlay = obj as? _TapHighlightOverlay else { return }
-            overlay.layer.cornerRadius = cornerRadius
-            overlay.clipsToBounds = cornerRadius > 0
-            overlay.setHighlighted(false)
-            highlightLink.overlay = overlay
-        }
-    )
-}
-
-@MainActor
-private final class _TapControl: UIControl {
-    var onTap: (@MainActor @Sendable () -> Void)?
-    var highlightLink: _TapHighlightLink?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        backgroundColor = .clear
-        accessibilityTraits = .button
-        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override var isHighlighted: Bool {
-        didSet {
-            highlightLink?.overlay?.setHighlighted(isHighlighted)
-        }
-    }
-
-    @objc private func handleTap() {
-        onTap?()
-    }
-}
-
-private func _makeTapControlSpec(
-    id: ViewID,
-    cornerRadius: CGFloat,
-    accessibilityLabel: String?,
-    highlightLink: _TapHighlightLink,
-    action: @escaping @MainActor @Sendable () -> Void
-) -> MountSpec {
-    MountSpec(
-        id: id,
-        reuseID: "ViewCompose.TapControl",
-        make: { _TapControl() },
-        update: { obj, _ in
-            guard let control = obj as? _TapControl else { return }
-            control.layer.cornerRadius = cornerRadius
-            control.clipsToBounds = cornerRadius > 0
-            control.isAccessibilityElement = accessibilityLabel != nil
-            control.accessibilityLabel = accessibilityLabel
-            control.highlightLink = highlightLink
-            control.isHighlighted = false
-            control.onTap = action
+            guard let layer = obj as? _StyledBoxLayer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            layer.fillUIColor = style.fillColor?.uiColor
+            layer.borderUIColor = style.borderColor?.uiColor
+            layer.borderWidthValue = style.borderWidth
+            layer.cornerRadius = style.cornerRadius
+            layer.opacity = Float(style.alpha)
+            layer.applyDynamicColors(for: UITraitCollection.current)
         }
     )
 }
@@ -971,22 +877,26 @@ private final class _CoreTextDisplayView: NSView {
 }
 
 @MainActor
-private final class _NonInteractiveBoxView: NSView {
-    var fillNSColor: NSColor? { didSet { needsDisplay = true } }
-    var borderNSColor: NSColor? { didSet { needsDisplay = true } }
-    var borderWidthValue: CGFloat = 0 { didSet { needsDisplay = true } }
-    var cornerRadiusValue: CGFloat = 0 { didSet { needsDisplay = true } }
+protocol _DynamicColorLayer: AnyObject {
+    func applyDynamicColors(for appearance: NSAppearance)
+}
 
-    override var isFlipped: Bool { true }
-    override var wantsUpdateLayer: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+/// 纯 `CALayer` 样式盒（零 `NSView` 响应链开销，支持深浅色动态解析与 `ViewReusePool` 复用）。
+@MainActor
+private final class _StyledBoxLayer: CALayer, _DynamicColorLayer {
+    var fillNSColor: NSColor?
+    var borderNSColor: NSColor?
+    var borderWidthValue: CGFloat = 0
 
-    override func updateLayer() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = fillNSColor?.cgColor
-            layer?.cornerRadius = cornerRadiusValue
-            layer?.borderColor = borderNSColor?.cgColor
-            layer?.borderWidth = borderNSColor != nil ? borderWidthValue : 0
+    override func action(forKey event: String) -> (any CAAction)? {
+        nil
+    }
+
+    func applyDynamicColors(for appearance: NSAppearance) {
+        appearance.performAsCurrentDrawingAppearance {
+            backgroundColor = fillNSColor?.cgColor
+            borderColor = borderNSColor?.cgColor
+            borderWidth = borderNSColor != nil ? borderWidthValue : 0
         }
     }
 }
@@ -996,106 +906,18 @@ private func _makeStyledBoxSpec(id: ViewID, style: LayerStyle) -> MountSpec {
         id: id,
         reuseID: "ViewCompose.StyledBox",
         stateKey: AnyHashableSendable(style),
-        make: {
-            let v = _NonInteractiveBoxView()
-            v.wantsLayer = true
-            return v
-        },
+        make: { _StyledBoxLayer() },
         update: { obj, _ in
-            guard let v = obj as? _NonInteractiveBoxView else { return }
-            v.wantsLayer = true
-            v.fillNSColor = style.fillColor?.nsColor
-            v.cornerRadiusValue = style.cornerRadius
-            v.borderNSColor = style.borderColor?.nsColor
-            v.borderWidthValue = style.borderWidth
-            v.alphaValue = style.alpha
-            v.updateLayer()
-        }
-    )
-}
-
-private final class _TapHighlightLink: @unchecked Sendable {
-    @MainActor weak var overlay: _TapHighlightOverlay?
-}
-
-@MainActor
-private final class _TapHighlightOverlay: NSView {
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func setHighlighted(_ highlighted: Bool) {
-        wantsLayer = true
-        layer?.backgroundColor = highlighted ? NSColor.black.withAlphaComponent(0.08).cgColor : nil
-    }
-}
-
-private func _makeTapHighlightSpec(
-    id: ViewID,
-    cornerRadius: CGFloat,
-    highlightLink: _TapHighlightLink
-) -> MountSpec {
-    MountSpec(
-        id: id,
-        reuseID: "ViewCompose.TapHighlight",
-        make: { _TapHighlightOverlay() },
-        update: { obj, _ in
-            guard let overlay = obj as? _TapHighlightOverlay else { return }
-            overlay.wantsLayer = true
-            overlay.layer?.cornerRadius = cornerRadius
-            overlay.layer?.masksToBounds = cornerRadius > 0
-            overlay.setHighlighted(false)
-            highlightLink.overlay = overlay
-        }
-    )
-}
-
-@MainActor
-private final class _TapControl: NSView {
-    var onTap: (@MainActor @Sendable () -> Void)?
-    var highlightLink: _TapHighlightLink?
-
-    override var isFlipped: Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        highlightLink?.overlay?.setHighlighted(true)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        highlightLink?.overlay?.setHighlighted(bounds.contains(point))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        highlightLink?.overlay?.setHighlighted(false)
-        let point = convert(event.locationInWindow, from: nil)
-        if bounds.contains(point) {
-            onTap?()
-        }
-    }
-}
-
-private func _makeTapControlSpec(
-    id: ViewID,
-    cornerRadius: CGFloat,
-    accessibilityLabel: String?,
-    highlightLink: _TapHighlightLink,
-    action: @escaping @MainActor @Sendable () -> Void
-) -> MountSpec {
-    MountSpec(
-        id: id,
-        reuseID: "ViewCompose.TapControl",
-        make: { _TapControl() },
-        update: { obj, _ in
-            guard let control = obj as? _TapControl else { return }
-            control.wantsLayer = true
-            control.layer?.cornerRadius = cornerRadius
-            control.layer?.masksToBounds = cornerRadius > 0
-            control.setAccessibilityElement(accessibilityLabel != nil)
-            control.setAccessibilityRole(.button)
-            control.setAccessibilityLabel(accessibilityLabel)
-            control.highlightLink = highlightLink
-            highlightLink.overlay?.setHighlighted(false)
-            control.onTap = action
+            guard let layer = obj as? _StyledBoxLayer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            layer.fillNSColor = style.fillColor?.nsColor
+            layer.borderNSColor = style.borderColor?.nsColor
+            layer.borderWidthValue = style.borderWidth
+            layer.cornerRadius = style.cornerRadius
+            layer.opacity = Float(style.alpha)
+            layer.applyDynamicColors(for: NSAppearance.currentDrawing())
         }
     )
 }

@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import LayoutCore
+#if canImport(QuartzCore)
+import QuartzCore
+#endif
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -90,12 +93,31 @@ public final class MountEngine {
 
     private var mountedByID: [ViewID: MountedEntry] = [:]
     private var mountedOrder: [ViewID] = []
+    private(set) var tapRegions: [(frame: CGRect, spec: _TapRegionSpec)] = []
 
     public init() {}
 
     public var mountedCount: Int { mountedOrder.count }
+    public var tapRegionCount: Int { tapRegions.count }
 
-    /// 将 `LayoutResult` 中的 `MountSpec` 节点按 `ViewID` Diff 挂载到宿主。
+    /// 按宿主坐标系逆序命中测试（内层优先于外层），命中时执行对应 `.onTap` 回调并返回 `true`。
+    @discardableResult
+    public func dispatchTap(at point: CGPoint) -> Bool {
+        guard let hit = hitTestTapRegion(at: point) else { return false }
+        hit.spec.action()
+        return true
+    }
+
+    func hitTestTapRegion(at point: CGPoint) -> (frame: CGRect, spec: _TapRegionSpec)? {
+        for region in tapRegions.reversed() {
+            if region.frame.contains(point) {
+                return region
+            }
+        }
+        return nil
+    }
+
+    /// 将 `LayoutResult` 中的 `MountSpec` 节点按 `ViewID` Diff 挂载到宿主，并同步收集 `.onTap` 命中区域。
     /// 传入 `visibleRect` 时仅挂载与视口相交的子树（Incremental Mount），滚出视口的节点自动回收进 `reusePool`。
     public func mount(
         _ result: LayoutResult,
@@ -106,9 +128,14 @@ public final class MountEngine {
         reusePool: ViewReusePool? = nil
     ) {
         var desired: [(frame: CGRect, spec: MountSpec)] = []
+        var desiredTaps: [(frame: CGRect, spec: _TapRegionSpec)] = []
         var seenIDs = Set<ViewID>()
 
         result.visitFrames(origin: origin, scale: scale, visibleRect: visibleRect) { rect, payload in
+            if let tap = payload as? _TapRegionSpec {
+                desiredTaps.append((rect, tap))
+                return
+            }
             guard let spec = payload as? MountSpec else { return }
             // 防止同一帧内重复 ViewID 导致悬空引用；仅保留首次出现并做 Debug 断言
             assert(!seenIDs.contains(spec.id), "Duplicate ViewID detected in a single mount pass: \(spec.id)")
@@ -183,6 +210,7 @@ public final class MountEngine {
 
         mountedByID = nextMountedByID
         mountedOrder = nextOrder
+        tapRegions = desiredTaps
     }
 
     /// 卸载全部已挂载视图并回收到复用池
@@ -198,6 +226,7 @@ public final class MountEngine {
         }
         mountedByID.removeAll()
         mountedOrder.removeAll()
+        tapRegions.removeAll()
     }
 }
 
@@ -210,8 +239,35 @@ import UIKit
 public final class LayoutMountView: UIView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
+    private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var highlightLayer: CALayer?
 
     public var mountedCount: Int { engine.mountedCount }
+    /// 实际挂载的原生 `UIView` 数量（不含纯 `CALayer` 装饰节点）
+    public var mountedViewCount: Int { subviews.count }
+    /// 当前挂载的宿主级 `.onTap` 命中区域数量
+    public var tapRegionCount: Int { engine.tapRegionCount }
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshDynamicLayerColors()
+        }
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshDynamicLayerColors()
+        }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            refreshDynamicLayerColors()
+        }
+    }
 
     /// 挂载预先算好（可来自后台线程）的 `LayoutResult`
     public func render(
@@ -222,6 +278,7 @@ public final class LayoutMountView: UIView, MountHost {
         reusePool: ViewReusePool? = nil
     ) {
         lastPool = reusePool
+        clearHighlight()
         let resolvedScale = scale ?? max(1, traitCollection.displayScale)
         engine.mount(
             result,
@@ -231,6 +288,8 @@ public final class LayoutMountView: UIView, MountHost {
             visibleRect: visibleRect,
             reusePool: reusePool
         )
+        refreshDynamicLayerColors()
+        rebuildAccessibilityElementsIfNeeded()
     }
 
     /// 直接在当前 bounds 下求解并挂载声明式 `View`
@@ -244,32 +303,192 @@ public final class LayoutMountView: UIView, MountHost {
     }
 
     public func unmountAll(reusePool: ViewReusePool? = nil) {
+        clearHighlight()
         engine.unmountAll(from: self, reusePool: reusePool ?? lastPool)
+        accessibilityElements = nil
     }
 
-    // MARK: MountHost
+    /// 手动按宿主坐标触发一次 `.onTap` 命中测试（便于单测或自定义手势集成）
+    @discardableResult
+    public func dispatchTap(at point: CGPoint) -> Bool {
+        engine.dispatchTap(at: point)
+    }
+
+    // MARK: 宿主级统一 Hit-Test 与临时高亮层（零常驻点击/高亮 UIView）
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, bounds.contains(point) else {
+            return nil
+        }
+        // 优先命中原生交互子视图（如 UIButton / UITableView / PlatformView）
+        for subview in subviews.reversed() {
+            let local = subview.convert(point, from: self)
+            if let hit = subview.hitTest(local, with: event) {
+                return hit
+            }
+        }
+        // 否则仅当命中 `.onTap` 区域时由宿主接管；空白区域透传给父级（如 UITableViewCell / UIScrollView）
+        return engine.hitTestTapRegion(at: point) != nil ? self : nil
+    }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else {
+            super.touchesBegan(touches, with: event)
+            return
+        }
+        let point = touch.location(in: self)
+        if let region = engine.hitTestTapRegion(at: point) {
+            activeTapRegion = region
+            showHighlight(for: region)
+        } else {
+            super.touchesBegan(touches, with: event)
+        }
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let region = activeTapRegion, let touch = touches.first else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        let inside = region.frame.contains(touch.location(in: self))
+        highlightLayer?.isHidden = !inside
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let region = activeTapRegion else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
+        let inside = touches.first.map { region.frame.contains($0.location(in: self)) } ?? false
+        clearHighlight()
+        if inside {
+            region.spec.action()
+        }
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        clearHighlight()
+        super.touchesCancelled(touches, with: event)
+    }
+
+    private func showHighlight(for region: (frame: CGRect, spec: _TapRegionSpec)) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let overlay = highlightLayer ?? { () -> CALayer in
+            let l = CALayer()
+            l.zPosition = 10_000
+            return l
+        }()
+        overlay.frame = region.frame
+        overlay.cornerRadius = region.spec.cornerRadius
+        overlay.masksToBounds = region.spec.cornerRadius > 0
+        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.08).cgColor
+        overlay.isHidden = false
+        if overlay.superlayer !== layer {
+            layer.addSublayer(overlay)
+        }
+        highlightLayer = overlay
+    }
+
+    private func clearHighlight() {
+        activeTapRegion = nil
+        if let overlay = highlightLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            overlay.removeFromSuperlayer()
+            CATransaction.commit()
+        }
+    }
+
+    private func refreshDynamicLayerColors() {
+        guard let sublayers = layer.sublayers else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for sublayer in sublayers {
+            if let dynamic = sublayer as? any _DynamicColorLayer {
+                dynamic.applyDynamicColors(for: traitCollection)
+            }
+        }
+    }
+
+    private func rebuildAccessibilityElementsIfNeeded() {
+        let labeledRegions = engine.tapRegions.filter { $0.spec.accessibilityLabel != nil }
+        guard !labeledRegions.isEmpty else {
+            accessibilityElements = nil
+            return
+        }
+        var elements: [Any] = subviews.filter { $0.isAccessibilityElement }
+        for region in labeledRegions {
+            let el = UIAccessibilityElement(accessibilityContainer: self)
+            el.accessibilityFrameInContainerSpace = region.frame
+            el.accessibilityLabel = region.spec.accessibilityLabel
+            el.accessibilityTraits = .button
+            elements.append(el)
+        }
+        accessibilityElements = elements
+    }
+
+    // MARK: MountHost（统一支持 UIView 与纯 CALayer 混排 Z-Order）
 
     public func mountInsert(_ view: AnyObject, at index: Int) {
-        guard let uiView = view as? UIView else { return }
-        uiView.isHidden = false
-        insertSubview(uiView, at: min(index, subviews.count))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if let uiView = view as? UIView {
+            uiView.isHidden = false
+            addSubview(uiView)
+            let clamped = min(index, max(0, (layer.sublayers?.count ?? 1) - 1))
+            layer.insertSublayer(uiView.layer, at: UInt32(clamped))
+        } else if let caLayer = view as? CALayer {
+            caLayer.isHidden = false
+            let clamped = min(index, layer.sublayers?.count ?? 0)
+            layer.insertSublayer(caLayer, at: UInt32(clamped))
+        }
     }
 
     public func mountRemove(_ view: AnyObject) {
-        guard let uiView = view as? UIView else { return }
-        uiView.removeFromSuperview()
+        if let uiView = view as? UIView {
+            uiView.removeFromSuperview()
+        } else if let caLayer = view as? CALayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            caLayer.removeFromSuperlayer()
+            CATransaction.commit()
+        }
     }
 
     public func mountMove(_ view: AnyObject, to index: Int) {
-        guard let uiView = view as? UIView else { return }
-        let clamped = min(index, max(0, subviews.count - 1))
-        if subviews.indices.contains(clamped), subviews[clamped] === uiView { return }
-        insertSubview(uiView, at: clamped)
+        let targetLayer: CALayer
+        if let uiView = view as? UIView {
+            targetLayer = uiView.layer
+        } else if let caLayer = view as? CALayer {
+            targetLayer = caLayer
+        } else {
+            return
+        }
+        let count = layer.sublayers?.count ?? 0
+        let clamped = min(index, max(0, count - 1))
+        if let sublayers = layer.sublayers, sublayers.indices.contains(clamped), sublayers[clamped] === targetLayer {
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.insertSublayer(targetLayer, at: UInt32(clamped))
+        CATransaction.commit()
     }
 
     public func mountApplyFrame(_ frame: CGRect, to view: AnyObject) {
-        guard let uiView = view as? UIView else { return }
-        applyLayoutFrame(frame, to: uiView)
+        if let uiView = view as? UIView {
+            applyLayoutFrame(frame, to: uiView)
+        } else if let caLayer = view as? CALayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            caLayer.isHidden = false
+            caLayer.frame = frame
+            CATransaction.commit()
+        }
     }
 }
 #endif
@@ -283,9 +502,30 @@ import AppKit
 public final class LayoutMountView: NSView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
+    private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var highlightLayer: CALayer?
 
     public override var isFlipped: Bool { true }
     public var mountedCount: Int { engine.mountedCount }
+    /// 实际挂载的原生 `NSView` 数量（不含纯 `CALayer` 装饰节点）
+    public var mountedViewCount: Int { subviews.count }
+    /// 当前挂载的宿主级 `.onTap` 命中区域数量
+    public var tapRegionCount: Int { engine.tapRegionCount }
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshDynamicLayerColors()
+    }
 
     public func render(
         _ result: LayoutResult,
@@ -294,7 +534,9 @@ public final class LayoutMountView: NSView, MountHost {
         visibleRect: CGRect? = nil,
         reusePool: ViewReusePool? = nil
     ) {
+        wantsLayer = true
         lastPool = reusePool
+        clearHighlight()
         let resolvedScale = scale ?? max(1, window?.backingScaleFactor ?? 2)
         engine.mount(
             result,
@@ -304,6 +546,7 @@ public final class LayoutMountView: NSView, MountHost {
             visibleRect: visibleRect,
             reusePool: reusePool
         )
+        refreshDynamicLayerColors()
     }
 
     public func render<V: View>(
@@ -316,42 +559,161 @@ public final class LayoutMountView: NSView, MountHost {
     }
 
     public func unmountAll(reusePool: ViewReusePool? = nil) {
+        clearHighlight()
         engine.unmountAll(from: self, reusePool: reusePool ?? lastPool)
     }
 
-    // MARK: MountHost
+    /// 手动按宿主坐标触发一次 `.onTap` 命中测试（便于单测或自定义交互集成）
+    @discardableResult
+    public func dispatchTap(at point: CGPoint) -> Bool {
+        engine.dispatchTap(at: point)
+    }
+
+    // MARK: 宿主级统一点击分发与临时高亮层
+
+    public override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if let region = engine.hitTestTapRegion(at: point) {
+            activeTapRegion = region
+            showHighlight(for: region)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard let region = activeTapRegion else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        highlightLayer?.isHidden = !region.frame.contains(point)
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard let region = activeTapRegion else {
+            super.mouseUp(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let inside = region.frame.contains(point)
+        clearHighlight()
+        if inside {
+            region.spec.action()
+        }
+    }
+
+    private func showHighlight(for region: (frame: CGRect, spec: _TapRegionSpec)) {
+        wantsLayer = true
+        guard let hostLayer = layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let overlay = highlightLayer ?? { () -> CALayer in
+            let l = CALayer()
+            l.zPosition = 10_000
+            return l
+        }()
+        overlay.frame = region.frame
+        overlay.cornerRadius = region.spec.cornerRadius
+        overlay.masksToBounds = region.spec.cornerRadius > 0
+        overlay.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        overlay.isHidden = false
+        if overlay.superlayer !== hostLayer {
+            hostLayer.addSublayer(overlay)
+        }
+        highlightLayer = overlay
+    }
+
+    private func clearHighlight() {
+        activeTapRegion = nil
+        if let overlay = highlightLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            overlay.removeFromSuperlayer()
+            CATransaction.commit()
+        }
+    }
+
+    private func refreshDynamicLayerColors() {
+        guard let sublayers = layer?.sublayers else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for sublayer in sublayers {
+            if let dynamic = sublayer as? any _DynamicColorLayer {
+                dynamic.applyDynamicColors(for: effectiveAppearance)
+            }
+        }
+    }
+
+    // MARK: MountHost（统一支持 NSView 与纯 CALayer 混排 Z-Order）
 
     public func mountInsert(_ view: AnyObject, at index: Int) {
-        guard let nsView = view as? NSView else { return }
-        nsView.isHidden = false
-        if index >= subviews.count {
+        wantsLayer = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if let nsView = view as? NSView {
+            nsView.wantsLayer = true
+            nsView.isHidden = false
             addSubview(nsView)
-        } else {
-            addSubview(nsView, positioned: .below, relativeTo: subviews[index])
+            if let hostLayer = layer, let viewLayer = nsView.layer {
+                let clamped = min(index, max(0, (hostLayer.sublayers?.count ?? 1) - 1))
+                hostLayer.insertSublayer(viewLayer, at: UInt32(clamped))
+            }
+        } else if let caLayer = view as? CALayer, let hostLayer = layer {
+            caLayer.isHidden = false
+            let clamped = min(index, hostLayer.sublayers?.count ?? 0)
+            hostLayer.insertSublayer(caLayer, at: UInt32(clamped))
         }
     }
 
     public func mountRemove(_ view: AnyObject) {
-        guard let nsView = view as? NSView else { return }
-        nsView.removeFromSuperview()
-    }
-
-    public func mountMove(_ view: AnyObject, to index: Int) {
-        guard let nsView = view as? NSView else { return }
-        let clamped = min(index, max(0, subviews.count - 1))
-        if subviews.indices.contains(clamped), subviews[clamped] === nsView { return }
-        nsView.removeFromSuperview()
-        if clamped >= subviews.count {
-            addSubview(nsView)
-        } else {
-            addSubview(nsView, positioned: .below, relativeTo: subviews[clamped])
+        if let nsView = view as? NSView {
+            nsView.removeFromSuperview()
+        } else if let caLayer = view as? CALayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            caLayer.removeFromSuperlayer()
+            CATransaction.commit()
         }
     }
 
+    public func mountMove(_ view: AnyObject, to index: Int) {
+        guard let hostLayer = layer else { return }
+        let targetLayer: CALayer
+        if let nsView = view as? NSView {
+            nsView.wantsLayer = true
+            guard let vl = nsView.layer else { return }
+            targetLayer = vl
+        } else if let caLayer = view as? CALayer {
+            targetLayer = caLayer
+        } else {
+            return
+        }
+        let count = hostLayer.sublayers?.count ?? 0
+        let clamped = min(index, max(0, count - 1))
+        if let sublayers = hostLayer.sublayers, sublayers.indices.contains(clamped), sublayers[clamped] === targetLayer {
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        hostLayer.insertSublayer(targetLayer, at: UInt32(clamped))
+        CATransaction.commit()
+    }
+
     public func mountApplyFrame(_ frame: CGRect, to view: AnyObject) {
-        guard let nsView = view as? NSView else { return }
-        nsView.isHidden = false
-        nsView.frame = frame
+        if let nsView = view as? NSView {
+            nsView.isHidden = false
+            nsView.frame = frame
+        } else if let caLayer = view as? CALayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            caLayer.isHidden = false
+            caLayer.frame = frame
+            CATransaction.commit()
+        }
     }
 }
 #endif

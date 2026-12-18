@@ -143,6 +143,8 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
     public private(set) var items: [Item] = []
     public private(set) var heightIndex = HeightIndex(spacing: 0)
     public var defaultEstimatedHeight: CGFloat = 120
+    /// 单次后台预排分片时间预算（毫秒），超出后主动 `Task.yield()` 让出 CPU，避免与 120Hz 主线程抢占预算。
+    public var preheatTimeBudgetMs: Double = 4.0
     public var onSelectItem: (@MainActor (Int, Item) -> Void)?
     /// 外部滚动监听代理（避免直接覆写 `UITableView.delegate` 破坏内部行高求解与点击分发）
     public weak var scrollViewDelegate: (any UIScrollViewDelegate)?
@@ -395,11 +397,17 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
 
         preheatTask?.cancel()
         let cache = resultCache
-        preheatTask = Task.detached(priority: .userInitiated) { [batch] in
+        let budgetSeconds = max(0.001, preheatTimeBudgetMs / 1000.0)
+        preheatTask = Task.detached(priority: .utility) { [batch] in
+            var sliceStart = CFAbsoluteTimeGetCurrent()
             for (key, rowView) in batch {
                 if Task.isCancelled { return }
                 let result = rowView.layout(in: .fixed(width: width))
                 cache.set(result, for: key)
+                if CFAbsoluteTimeGetCurrent() - sliceStart >= budgetSeconds {
+                    await Task.yield()
+                    sliceStart = CFAbsoluteTimeGetCurrent()
+                }
             }
         }
     }

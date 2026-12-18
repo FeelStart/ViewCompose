@@ -159,3 +159,33 @@ private final class CardState {
     #expect(recordedHeights == [20, 50])
     driver.stop()
 }
+
+@Test @MainActor func reactiveLayoutDriverBeforeCommitCoalescesWithinRunLoopTick() async {
+    let state = CardState()
+    var recordedHeights: [CGFloat] = []
+
+    let driver = ReactiveLayoutDriver(
+        constraints: .atMost(width: 200),
+        coalescingMode: .beforeCommit
+    ) {
+        VStack(spacing: 4) {
+            DemoBox(100, state.titleHeight, "title")
+            if state.showSubtitle {
+                DemoBox(100, 26, "sub")
+            }
+        }
+    } onUpdate: { result in
+        recordedHeights.append(result.frame.height)
+    }
+
+    #expect(recordedHeights == [20])
+
+    // 连续多次变更状态，在 RunLoop .beforeWaiting 提交前应合并为 1 次重算
+    state.titleHeight = 32
+    state.showSubtitle = true
+    for _ in 0..<20 where recordedHeights.count < 2 {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(recordedHeights == [20, 62])
+    driver.stop()
+}

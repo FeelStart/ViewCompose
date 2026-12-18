@@ -69,6 +69,14 @@ public struct AnyHashableSendable: Hashable, Sendable {
     }
 }
 
+/// 宿主级统一命中测试区域（由 `.onTap` 产出，不创建任何原生控件或常驻高亮视图）。
+struct _TapRegionSpec: Sendable {
+    let id: ViewID
+    let cornerRadius: CGFloat
+    let accessibilityLabel: String?
+    let action: @MainActor @Sendable () -> Void
+}
+
 /// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。
 public struct MountSpec: Sendable {
     public var id: ViewID

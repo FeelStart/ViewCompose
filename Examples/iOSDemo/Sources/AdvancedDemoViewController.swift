@@ -21,14 +21,14 @@ private enum AdvancedLayoutMode: Int, CaseIterable, Sendable {
 private struct AdvancedTagItem: Sendable {
     let id: String
     let title: String
-    let hex: UInt32
+    let hex: ComposeColor
 }
 
 private struct AdvancedCardItem: Sendable {
     let id: String
     let title: String
     let height: CGFloat
-    let hex: UInt32
+    let hex: ComposeColor
 }
 
 @MainActor
@@ -62,7 +62,7 @@ private final class AdvancedDemoState {
     ]
 
     func addItem() {
-        let palette: [UInt32] = [0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4, 0xEF4444]
+        let palette: [ComposeColor] = [0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4, 0xEF4444]
         if mode == .flow {
             let idx = tags.count + 1
             tags.append(.init(id: "t\(idx)", title: "Tag #\(idx)", hex: palette[idx % palette.count]))

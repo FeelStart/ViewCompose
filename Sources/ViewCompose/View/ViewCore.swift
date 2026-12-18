@@ -23,7 +23,7 @@ public struct ViewID: Hashable, Sendable {
         ViewID(Self.mix(rawValue, tag ^ 0xE703_7ED1_A0B4_28DB))
     }
 
-    /// 按显式业务键派生稳定身份（用于动态列表 / 重排场景）
+    /// 按显式业务键派生稳定身份（用于动态列表 / 重排场景；基于 Swift `Hasher`，在同一进程生命周期内稳定）
     public func keyed<K: Hashable>(_ key: K) -> ViewID {
         var hasher = Hasher()
         hasher.combine(rawValue)
@@ -45,25 +45,30 @@ public struct ViewID: Hashable, Sendable {
 /// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。
 public struct MountSpec: Sendable {
     public var id: ViewID
-    public var reuseID: String
-    /// 主线程创建原生视图（由 `ViewReusePool` 按 `reuseID` 缓存复用）
+    /// 复用池分桶键；`nil` 表示持久视图实例，不进入 `ViewReusePool` 复用。
+    public var reuseID: String?
+    /// 主线程创建原生视图（当 `reuseID != nil` 时由 `ViewReusePool` 缓存复用）
     public var make: @MainActor @Sendable () -> AnyObject
     /// 主线程幂等更新视图属性，同时接收几何阶段产出的 `artifact`（如 `TextLayoutArtifact`）
     public var update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+    /// 视图从宿主移除（进入复用池或销毁）前在主线程调用，用于取消异步加载、动画或清理临时状态。
+    public var onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
     /// 几何阶段产出的不可变附带产物（透传给 `update`，避免被外层包装覆盖）
     public var artifact: (any Sendable)?
 
     public init(
         id: ViewID,
-        reuseID: String,
+        reuseID: String?,
         make: @escaping @MainActor @Sendable () -> AnyObject,
         update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
+        onRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = nil,
         artifact: (any Sendable)? = nil
     ) {
         self.id = id
         self.reuseID = reuseID
         self.make = make
         self.update = update
+        self.onRecycle = onRecycle
         self.artifact = artifact
     }
 }

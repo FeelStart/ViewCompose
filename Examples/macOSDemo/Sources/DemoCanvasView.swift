@@ -111,7 +111,7 @@ final class DemoMountCanvasView: NSView {
         var idx = 0
         result.visitFrames(origin: contentInset, scale: scale) { rect, payload in
             if let spec = payload as? MountSpec {
-                collected.append((spec.reuseID, rect, idx))
+                collected.append((spec.reuseID ?? "Hosted", rect, idx))
                 idx += 1
             }
         }

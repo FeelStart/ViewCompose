@@ -349,8 +349,8 @@ private struct MockBoxView: View, Sendable {
     // 同时验证高亮遮罩层位于背景之上，确保不透明背景之上仍可见按下反馈
     var orderedReuseIDs: [String] = []
     result.visitFrames(scale: 2) { _, payload in
-        if let spec = payload as? MountSpec {
-            orderedReuseIDs.append(spec.reuseID)
+        if let spec = payload as? MountSpec, let reuseID = spec.reuseID {
+            orderedReuseIDs.append(reuseID)
         }
     }
     let firstBg = orderedReuseIDs.firstIndex(of: "ViewCompose.StyledBox") ?? -1
@@ -358,32 +358,47 @@ private struct MockBoxView: View, Sendable {
     #expect(firstBg >= 0 && lastHighlight > firstBg)
 }
 
-@Test @MainActor func emptyReuseIDSkipsViewReusePool() {
+@Test @MainActor func nilReuseIDSkipsPoolAndInvokesOnRecycleHook() {
     let counter = MakeCounter()
     let pool = ViewReusePool()
     let host = MockHost()
     let engine = MountEngine()
     let persistent = counter.next()
 
-    let view = MountLeaf(
-        measure: FixedSize(width: 120, height: 80),
-        reuseID: "",
+    final class Box<T>: @unchecked Sendable {
+        var value: T
+        init(_ value: T) { self.value = value }
+    }
+    let recycledIDs = Box<[Int]>([])
+
+    let persistentView = MountLeaf(
+        measure: FlexibleSize(),
+        reuseID: nil,
         make: { persistent },
-        update: { _, _ in }
+        update: { _, _ in },
+        onRecycle: { obj in
+            if let v = obj as? MockView {
+                recycledIDs.value.append(v.instanceID)
+            }
+        }
     )
 
-    engine.mount(view.layout(in: .atMost(width: 200)), in: host, reusePool: pool)
+    engine.mount(persistentView.layout(in: .exact(width: 120, height: 80)), in: host, reusePool: pool)
     #expect(host.subviews.count == 1)
     #expect(host.subviews[0] === persistent)
+    #expect(host.subviews[0].frame == CGRect(x: 0, y: 0, width: 120, height: 80))
     #expect(pool.totalCount == 0)
+    #expect(recycledIDs.value.isEmpty)
 
+    // 卸载时触发 onRecycle，但不进入复用池
     engine.unmountAll(from: host, reusePool: pool)
     #expect(host.subviews.isEmpty)
     #expect(pool.totalCount == 0)
+    #expect(recycledIDs.value == [persistent.instanceID])
 }
 
 @Test @MainActor func imagePrimitiveAndDynamicComposeColorMountCleanly() {
-    let dynamicBg = ComposeColor.dynamic(light: 0xFFFFFF, dark: 0x0F172A)
+    let dynamicBg = ComposeColor.dynamic(light: 0xFFFFFF, dark: 0x0F172A).opacity(0.95)
     let card = HStack(spacing: 8, alignment: .center) {
         Image(systemName: "sparkles", pointSize: 18, weight: .semibold, tint: .hex(0x2563EB), accessibilityLabel: "Sparkles")
             .size(width: 24, height: 24)
@@ -395,8 +410,8 @@ private struct MockBoxView: View, Sendable {
     let result = card.layout(in: .atMost(width: 260))
     var reuseIDs: [String] = []
     result.visitFrames(scale: 2) { _, payload in
-        if let spec = payload as? MountSpec {
-            reuseIDs.append(spec.reuseID)
+        if let spec = payload as? MountSpec, let reuseID = spec.reuseID {
+            reuseIDs.append(reuseID)
         }
     }
     #expect(reuseIDs == ["ViewCompose.StyledBox", "ViewCompose.Image", "ViewCompose.Text"])

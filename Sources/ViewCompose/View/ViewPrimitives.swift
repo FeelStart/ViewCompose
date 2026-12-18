@@ -5,24 +5,27 @@ import LayoutCore
 
 public struct MountLeaf<Measure: Layout>: View, _ViewLowering {
     public var measure: Measure
-    public var reuseID: String
+    public var reuseID: String?
     public var make: @MainActor @Sendable () -> AnyObject
     public var update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+    public var onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
 
     public init(
         measure: Measure,
-        reuseID: String,
+        reuseID: String?,
         make: @escaping @MainActor @Sendable () -> AnyObject,
-        update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+        update: @escaping @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void,
+        onRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = nil
     ) {
         self.measure = measure
         self.reuseID = reuseID
         self.make = make
         self.update = update
+        self.onRecycle = onRecycle
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
-        _MountedLeafLayout(id: id, measure: measure, reuseID: reuseID, make: make, update: update)
+        _MountedLeafLayout(id: id, measure: measure, reuseID: reuseID, make: make, update: update, onRecycle: onRecycle)
     }
 }
 
@@ -31,14 +34,15 @@ extension MountLeaf: Sendable where Measure: Sendable {}
 private struct _MountedLeafLayout<Measure: Layout>: Layout {
     let id: ViewID
     let measure: Measure
-    let reuseID: String
+    let reuseID: String?
     let make: @MainActor @Sendable () -> AnyObject
     let update: @MainActor @Sendable (AnyObject, (any Sendable)?) -> Void
+    let onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
 
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         var r = measure.layout(in: constraints)
         let artifact = r.payload // 保留几何阶段产物（如 TextLayoutArtifact），绝不丢失
-        r.payload = MountSpec(id: id, reuseID: reuseID, make: make, update: update, artifact: artifact)
+        r.payload = MountSpec(id: id, reuseID: reuseID, make: make, update: update, onRecycle: onRecycle, artifact: artifact)
         return r
     }
 }
@@ -247,23 +251,6 @@ public struct LayerStyle: Hashable, Sendable {
         self.borderWidth = borderWidth
         self.alpha = alpha
     }
-
-    @_disfavoredOverload
-    public init(
-        fillColor: UInt32? = nil,
-        cornerRadius: CGFloat = 0,
-        borderColor: UInt32? = nil,
-        borderWidth: CGFloat = 1,
-        alpha: CGFloat = 1
-    ) {
-        self.init(
-            fillColor: fillColor.map { .hex($0) },
-            cornerRadius: cornerRadius,
-            borderColor: borderColor.map { .hex($0) },
-            borderWidth: borderWidth,
-            alpha: alpha
-        )
-    }
 }
 
 public struct BackgroundView<Content: View>: View, _ViewLowering, _ExplicitViewID, _CornerRadiusProviding {
@@ -326,23 +313,6 @@ public struct ColorView: View, Sendable, _ViewLowering, _CornerRadiusProviding {
         )
     }
 
-    @_disfavoredOverload
-    public init(
-        _ color: UInt32,
-        cornerRadius: CGFloat = 0,
-        border: UInt32? = nil,
-        borderWidth: CGFloat = 1,
-        alpha: CGFloat = 1
-    ) {
-        self.init(
-            .hex(color),
-            cornerRadius: cornerRadius,
-            border: border.map { .hex($0) },
-            borderWidth: borderWidth,
-            alpha: alpha
-        )
-    }
-
     func _makeLayout(id: ViewID) -> any Layout {
         _ColorBoxLayout(id: id, style: style)
     }
@@ -394,33 +364,6 @@ public struct Text: View, Sendable, _ViewLowering {
         )
         self.color = color
         self.cache = cache
-    }
-
-    @_disfavoredOverload
-    public init(
-        _ text: String,
-        fontName: String? = nil,
-        fontSize: CGFloat = 15,
-        weight: FontWeight = .regular,
-        design: FontDesign = .default,
-        alignment: TextAlignment = .leading,
-        lineSpacing: CGFloat = 0,
-        maxLines: Int = 0,
-        color: UInt32,
-        cache: TextLayoutCache? = .shared
-    ) {
-        self.init(
-            text,
-            fontName: fontName,
-            fontSize: fontSize,
-            weight: weight,
-            design: design,
-            alignment: alignment,
-            lineSpacing: lineSpacing,
-            maxLines: maxLines,
-            color: .hex(color),
-            cache: cache
-        )
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
@@ -637,23 +580,6 @@ public extension View {
                 alpha: alpha
             ),
             content: self
-        )
-    }
-
-    @_disfavoredOverload
-    func background(
-        _ color: UInt32,
-        cornerRadius: CGFloat = 0,
-        border: UInt32? = nil,
-        borderWidth: CGFloat = 1,
-        alpha: CGFloat = 1
-    ) -> BackgroundView<Self> {
-        background(
-            .hex(color),
-            cornerRadius: cornerRadius,
-            border: border.map { .hex($0) },
-            borderWidth: borderWidth,
-            alpha: alpha
         )
     }
 
@@ -887,28 +813,38 @@ private func _updateImageView(
     iv.accessibilityTraits = .image
 }
 
-/// 泛型 UIKit 视图叶子：接入任意存量/自定义 `UIView`，享受 `ViewReusePool` 自动复用。
+/// 泛型 UIKit 视图叶子：接入任意存量/自定义 `UIView`，享受 `ViewReusePool` 自动复用与 `onRecycle` 生命周期清理。
 public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
-    public var reuseID: String
+    public var reuseID: String?
     public var measure: Measure
     public var make: @MainActor @Sendable () -> V
     public var update: @MainActor @Sendable (V, (any Sendable)?) -> Void
+    public var onRecycle: (@MainActor @Sendable (V) -> Void)?
 
     public init(
-        reuseID: String = String(describing: V.self),
+        reuseID: String? = String(describing: V.self),
         measure: Measure,
         make: @escaping @MainActor @Sendable () -> V,
-        update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void
+        update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void,
+        onRecycle: (@MainActor @Sendable (V) -> Void)? = nil
     ) {
         self.reuseID = reuseID
         self.measure = measure
         self.make = make
         self.update = update
+        self.onRecycle = onRecycle
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
         let makeTyped = make
         let updateTyped = update
+        let erasedRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = onRecycle.map { callback in
+            { @MainActor @Sendable obj in
+                if let typed = obj as? V {
+                    callback(typed)
+                }
+            }
+        }
         return MountLeaf(
             measure: measure,
             reuseID: reuseID,
@@ -917,7 +853,8 @@ public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
                 if let typed = obj as? V {
                     updateTyped(typed, artifact)
                 }
-            }
+            },
+            onRecycle: erasedRecycle
         )._makeLayout(id: id)
     }
 }
@@ -946,7 +883,7 @@ public struct HostedView<V: UIView, Measure: Layout>: View, _ViewLowering {
         let onUpdate = update
         return MountLeaf(
             measure: measure,
-            reuseID: "",
+            reuseID: nil,
             make: { hosted },
             update: { obj, _ in
                 if let typed = obj as? V {
@@ -957,18 +894,9 @@ public struct HostedView<V: UIView, Measure: Layout>: View, _ViewLowering {
     }
 }
 
-public struct _HostedFlexibleMeasure: Layout, Sendable {
-    public init() {}
-    public func layout(in constraints: SizeConstraints) -> LayoutResult {
-        let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
-        let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
-        return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
-    }
-}
-
-public extension HostedView where Measure == _HostedFlexibleMeasure {
+public extension HostedView where Measure == FlexibleSize {
     init(_ view: V, update: (@MainActor @Sendable (V) -> Void)? = nil) {
-        self.init(view, measure: _HostedFlexibleMeasure(), update: update)
+        self.init(view, measure: FlexibleSize(), update: update)
     }
 }
 
@@ -1191,28 +1119,38 @@ private func _updateImageView(
     iv.setAccessibilityLabel(accessibilityLabel)
 }
 
-/// 泛型 AppKit 视图叶子：接入任意存量/自定义 `NSView`，享受 `ViewReusePool` 自动复用。
+/// 泛型 AppKit 视图叶子：接入任意存量/自定义 `NSView`，享受 `ViewReusePool` 自动复用与 `onRecycle` 生命周期清理。
 public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
-    public var reuseID: String
+    public var reuseID: String?
     public var measure: Measure
     public var make: @MainActor @Sendable () -> V
     public var update: @MainActor @Sendable (V, (any Sendable)?) -> Void
+    public var onRecycle: (@MainActor @Sendable (V) -> Void)?
 
     public init(
-        reuseID: String = String(describing: V.self),
+        reuseID: String? = String(describing: V.self),
         measure: Measure,
         make: @escaping @MainActor @Sendable () -> V,
-        update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void
+        update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void,
+        onRecycle: (@MainActor @Sendable (V) -> Void)? = nil
     ) {
         self.reuseID = reuseID
         self.measure = measure
         self.make = make
         self.update = update
+        self.onRecycle = onRecycle
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
         let makeTyped = make
         let updateTyped = update
+        let erasedRecycle: (@MainActor @Sendable (AnyObject) -> Void)? = onRecycle.map { callback in
+            { @MainActor @Sendable obj in
+                if let typed = obj as? V {
+                    callback(typed)
+                }
+            }
+        }
         return MountLeaf(
             measure: measure,
             reuseID: reuseID,
@@ -1221,7 +1159,8 @@ public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
                 if let typed = obj as? V {
                     updateTyped(typed, artifact)
                 }
-            }
+            },
+            onRecycle: erasedRecycle
         )._makeLayout(id: id)
     }
 }
@@ -1250,7 +1189,7 @@ public struct HostedView<V: NSView, Measure: Layout>: View, _ViewLowering {
         let onUpdate = update
         return MountLeaf(
             measure: measure,
-            reuseID: "",
+            reuseID: nil,
             make: { hosted },
             update: { obj, _ in
                 if let typed = obj as? V {
@@ -1261,18 +1200,9 @@ public struct HostedView<V: NSView, Measure: Layout>: View, _ViewLowering {
     }
 }
 
-public struct _HostedFlexibleMeasure: Layout, Sendable {
-    public init() {}
-    public func layout(in constraints: SizeConstraints) -> LayoutResult {
-        let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
-        let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
-        return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
-    }
-}
-
-public extension HostedView where Measure == _HostedFlexibleMeasure {
+public extension HostedView where Measure == FlexibleSize {
     init(_ view: V, update: (@MainActor @Sendable (V) -> Void)? = nil) {
-        self.init(view, measure: _HostedFlexibleMeasure(), update: update)
+        self.init(view, measure: FlexibleSize(), update: update)
     }
 }
 

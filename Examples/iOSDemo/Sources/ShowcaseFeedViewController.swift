@@ -42,9 +42,9 @@ private struct ShowcaseItem: Sendable {
     let quoteAuthor: String
     let quoteText: String
     let tags: [String]
-    let metrics: [(String, String, UInt32)]
-    let galleryColors: [(String, CGFloat, UInt32)]
-    let accent: UInt32
+    let metrics: [(String, String, ComposeColor)]
+    let galleryColors: [(String, CGFloat, ComposeColor)]
+    let accent: ComposeColor
     var isExpanded: Bool
     var isLiked: Bool
     var likeCount: Int
@@ -146,7 +146,7 @@ private struct ShowcaseCardView: View, Sendable {
                     update: { label, _ in
                         label.text = "#\(item.id % 100)"
                         label.layer.cornerRadius = 20
-                        label.backgroundColor = uiColor(item.accent)
+                        label.backgroundColor = item.accent.uiColor
                     }
                 )
 
@@ -289,8 +289,8 @@ private struct ShowcaseCardView: View, Sendable {
 
 private struct ChromeToolButton: View, Sendable {
     let title: String
-    let fill: UInt32
-    let textColor: UInt32
+    let fill: ComposeColor
+    let textColor: ComposeColor
     let action: @MainActor @Sendable () -> Void
 
     var body: some View {
@@ -496,7 +496,7 @@ final class ShowcaseFeedViewController: ComposeHostingController {
             ("周明轩", "@mingxuan · 移动端性能"),
             ("顾星辰", "@xingchen · 跨平台 UI"),
         ]
-        let accents: [UInt32] = [0x2563EB, 0x7C3AED, 0x059669, 0xD97706, 0xE11D48]
+        let accents: [ComposeColor] = [0x2563EB, 0x7C3AED, 0x059669, 0xD97706, 0xE11D48]
         let tagPool = ["Swift6", "CoreText", "B-Tree", "ZeroAutoLayout", "ReusePool", "ViewID", "SinglePass", "AsyncLayout"]
 
         allItems = (0..<10_000).map { i in

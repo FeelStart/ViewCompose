@@ -1,6 +1,6 @@
 # ViewCompose — 极简 View 核心设计
 
-> 面向 Swift 6（严格并发）的极简声明式视图内核：**与 `LayoutCore` 正交分层，3 个核心声明、1 个主协议、~35 行核心代码**。
+> 面向 Swift 6（严格并发）的极简声明式视图内核：**与 `LayoutCore` 正交分层，以 `ViewID`、`MountSpec`、`protocol View` 三个核心概念串联几何与渲染**。
 
 ## 1. 核心思想
 
@@ -211,9 +211,17 @@ cell.mountView.render(result, reusePool: sharedPool)
 
 ---
 
-## 6. 底线约束（4 条铁律）
+## 6. 公共契约、边界约束与演进路线
 
+### 4 条底线铁律
 1. **正交不混血**：`View` 绝不继承 `Layout`；`LayoutCore` 保持纯几何零感知。
-2. **`update` 必须幂等**：从 `ViewReusePool` 弹出的视图带有上一条数据的旧状态，`update` 必须覆盖所有可变属性与回调闭包，绝不假设拿到的是全新实例。
-3. **控制视图层级扁平化**：纯布局容器（`HStack / VStack / Padding`）不生成任何真实 `UIView`，只参与几何坐标计算；仅真正需要绘制或交互的节点才产出 `MountSpec`。
+2. **`update` 必须幂等、`onRecycle` 清理副作用**：从 `ViewReusePool` 弹出的视图带有上一条数据的旧状态，`update` 必须覆盖所有可变属性与回调闭包；涉及异步加载、动画或计时器的组件通过 `onRecycle` 在视图移除/入池前及时取消。
+3. **纯布局容器零视图开销**：`HStack / VStack / ZStack / FlowLayout / WaterfallLayout / Padding` 不生成任何真实 `UIView`，仅真正需要绘制或交互的叶子/修饰节点产出 `MountSpec`（当前 `.background` 产出 1 个背景层，`.onTap` 产出底层命中层 + 顶层非拦截高亮层以保证嵌套点击与不透明背景反馈；后续可视压测需要演进样式合并协议）。
 4. **克制状态范围**：不内置复杂的局部 `@State` 依赖图，统一配合 Swift `@Observable` 与单向数据流驱动卡片级重算 + `MountEngine` 细粒度 Diff。
+
+### 公共契约与并发边界
+- **复用语义显式化**：`MountSpec.reuseID: String?` 中 `nil` 表示持久实例（如 `HostedView`），绝不进入 `ViewReusePool`；非 `nil` 字符串表示按桶复用。
+- **身份稳定性**：`ViewID.child(_:)` / `branch(_:)` 跨运行确定性稳定；`ViewID.keyed(_:)` 基于 Swift `Hasher`，在同一进程生命周期内稳定。同一帧出现重复 `ViewID` 时 Debug 断言报错、Release 保留首次出现节点。
+- **并发安全**：纯值 `View` 条件满足 `Sendable`，可安全在后台线程求解；`ViewLeaf` / `NSViewLeaf` / `HostedView` 刻意非 `Sendable` 且仅允许在 `@MainActor` 同步求解；`TextLayoutArtifact` 为只读不可变排版产物，后台生成后可安全跨线程传递至主线程绘制。
+- **平台定位**：以 **iOS 17+（UIKit）为主平台**，提供 `ComposeTableView`（内部代理隔离，通过 `scrollViewDelegate` 暴露滚动监听）、Dark Mode 与 VoiceOver 支持；**macOS 14+（AppKit）** 作为跨平台验证与基础宿主。
+- **v1.0 非目标（后续演进）**：RTL 自动镜像布局、Dynamic Type 自动缩放、复杂手势/动画系统以及样式修饰器视图合并优化。

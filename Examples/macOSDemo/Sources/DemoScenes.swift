@@ -10,7 +10,7 @@ import ViewCompose
 /// 基于 PlatformView 的圆角徽章/头像（享受 ViewReusePool 复用）
 struct DemoAvatarView: View, Sendable {
     let text: String
-    let fill: UInt32
+    let fill: ComposeColor
     let size: CGFloat
 
     var body: some View {
@@ -27,7 +27,7 @@ struct DemoAvatarView: View, Sendable {
             },
             update: { label, _ in
                 label.stringValue = text
-                label.layer?.backgroundColor = nsColor(fill).cgColor
+                label.layer?.backgroundColor = fill.nsColor.cgColor
                 label.layer?.cornerRadius = size / 2
                 label.layer?.masksToBounds = true
             }
@@ -142,14 +142,14 @@ final class AdvancedLayoutsViewController: DemoPageViewController {
         let id: String
         let title: String
         let height: CGFloat
-        let hex: UInt32
+        let hex: ComposeColor
     }
 
     private struct WaterfallItem: Sendable {
         let id: String
         let title: String
         let height: CGFloat
-        let hex: UInt32
+        let hex: ComposeColor
     }
 
     private nonisolated static let defaultFlowItems: [FlowItem] = [
@@ -200,7 +200,7 @@ final class AdvancedLayoutsViewController: DemoPageViewController {
 
     @objc private func addItem() {
         addedCounter += 1
-        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        let palette: [ComposeColor] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
         let color = palette[addedCounter % palette.count]
         if modeSegment.selectedSegment == 0 {
             let h = CGFloat(26 + (addedCounter % 3) * 5)
@@ -305,7 +305,7 @@ private struct DemoFeedRow: Sendable {
     let title: String
     let baseHeight: CGFloat
     var expanded: Bool = false
-    let accent: UInt32
+    let accent: ComposeColor
 
     var height: CGFloat { expanded ? baseHeight + 56 : baseHeight }
 }
@@ -367,7 +367,7 @@ final class LazyListDemoViewController: DemoPageViewController {
     }
 
     override func loadView() {
-        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
+        let palette: [ComposeColor] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
         rows = (0..<10_000).map { i in
             let h = CGFloat(54 + (i % 5) * 16)
             return DemoFeedRow(id: i, title: "Feed #\(i) — 万级虚拟化 View 卡片", baseHeight: h, accent: palette[i % palette.count])
@@ -512,7 +512,7 @@ private struct ReactiveCardView: View, Sendable {
     let tagCount: Int
 
     var body: some View {
-        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
+        let palette: [ComposeColor] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899]
         VStack(spacing: 12) {
             HStack(spacing: 8, alignment: .center) {
                 Text("响应式声明式 View · v\(version)", fontSize: 15, maxLines: 1, color: 0x0F172A)

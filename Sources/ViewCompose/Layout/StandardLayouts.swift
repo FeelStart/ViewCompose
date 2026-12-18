@@ -190,6 +190,17 @@ public struct FixedSize: Layout, Sendable {
     }
 }
 
+/// 弹性填充占位：优先满足最小约束，否则填充父容器提供的有限最大边界。
+public struct FlexibleSize: Layout, Sendable {
+    public init() {}
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
+        let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
+        return LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: w, height: h))))
+    }
+}
+
 public struct Sized<Child> {
     public var width: CGFloat?
     public var height: CGFloat?

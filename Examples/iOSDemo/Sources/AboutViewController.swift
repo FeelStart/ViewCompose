@@ -25,9 +25,9 @@ private final class AboutState {
 private struct AboutInfoRow: View, Sendable {
     let title: String
     let value: String
-    let valueColor: UInt32
+    let valueColor: ComposeColor
 
-    init(_ title: String, value: String, valueColor: UInt32 = 0x64748B) {
+    init(_ title: String, value: String, valueColor: ComposeColor = 0x64748B) {
         self.title = title
         self.value = value
         self.valueColor = valueColor

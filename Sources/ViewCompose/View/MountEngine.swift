@@ -82,8 +82,9 @@ public protocol MountHost: AnyObject {
 public final class MountEngine {
     private struct MountedEntry {
         let id: ViewID
-        let reuseID: String
+        let reuseID: String?
         let view: AnyObject
+        var onRecycle: (@MainActor @Sendable (AnyObject) -> Void)?
     }
 
     private var mountedByID: [ViewID: MountedEntry] = [:]
@@ -116,16 +117,22 @@ public final class MountEngine {
         var nextMountedByID: [ViewID: MountedEntry] = [:]
         nextMountedByID.reserveCapacity(desired.count)
 
-        let desiredReuseByID = Dictionary(uniqueKeysWithValues: desired.map { ($0.spec.id, $0.spec.reuseID) })
+        var desiredReuseByID: [ViewID: String?] = [:]
+        desiredReuseByID.reserveCapacity(desired.count)
+        for item in desired {
+            desiredReuseByID[item.spec.id] = item.spec.reuseID
+        }
+
         for oldID in mountedOrder {
             guard let oldEntry = mountedByID[oldID] else { continue }
-            if desiredReuseByID[oldID] != oldEntry.reuseID {
-                host.mountRemove(oldEntry.view)
-                if !oldEntry.reuseID.isEmpty {
-                    reusePool?.enqueue(oldEntry.view, reuseID: oldEntry.reuseID)
-                }
-            } else {
+            if let desiredReuse = desiredReuseByID[oldID], desiredReuse == oldEntry.reuseID {
                 nextMountedByID[oldID] = oldEntry
+            } else {
+                oldEntry.onRecycle?(oldEntry.view)
+                host.mountRemove(oldEntry.view)
+                if let reuseID = oldEntry.reuseID {
+                    reusePool?.enqueue(oldEntry.view, reuseID: reuseID)
+                }
             }
         }
 
@@ -136,16 +143,23 @@ public final class MountEngine {
         for (zIndex, item) in desired.enumerated() {
             let spec = item.spec
             let view: AnyObject
-            if let existing = nextMountedByID[spec.id] {
+            if var existing = nextMountedByID[spec.id] {
                 view = existing.view
+                existing.onRecycle = spec.onRecycle
+                nextMountedByID[spec.id] = existing
                 host.mountMove(view, to: zIndex)
             } else {
-                if !spec.reuseID.isEmpty, let reusePool {
-                    view = reusePool.dequeue(reuseID: spec.reuseID, make: spec.make)
+                if let reuseID = spec.reuseID, let reusePool {
+                    view = reusePool.dequeue(reuseID: reuseID, make: spec.make)
                 } else {
                     view = spec.make()
                 }
-                nextMountedByID[spec.id] = MountedEntry(id: spec.id, reuseID: spec.reuseID, view: view)
+                nextMountedByID[spec.id] = MountedEntry(
+                    id: spec.id,
+                    reuseID: spec.reuseID,
+                    view: view,
+                    onRecycle: spec.onRecycle
+                )
                 host.mountInsert(view, at: zIndex)
             }
             host.mountApplyFrame(item.frame, to: view)
@@ -161,9 +175,10 @@ public final class MountEngine {
     public func unmountAll(from host: any MountHost, reusePool: ViewReusePool? = nil) {
         for id in mountedOrder {
             if let entry = mountedByID[id] {
+                entry.onRecycle?(entry.view)
                 host.mountRemove(entry.view)
-                if !entry.reuseID.isEmpty {
-                    reusePool?.enqueue(entry.view, reuseID: entry.reuseID)
+                if let reuseID = entry.reuseID {
+                    reusePool?.enqueue(entry.view, reuseID: reuseID)
                 }
             }
         }

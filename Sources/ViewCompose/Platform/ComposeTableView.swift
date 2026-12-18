@@ -34,19 +34,107 @@ private final class _ComposeTableCell: UITableViewCell {
     }
 }
 
-/// 开箱即用的声明式高性能列表桥接层：
+/// 开箱即用的声明式高性能列表视图：
 /// 内置通用 `LayoutMountView` Cell、跨 Cell `ViewReusePool`、后台无锁预排 `LayoutResultCache`（LRU）、
 /// `HeightIndex` B-Tree 高度索引与 `ScrollAnchorResolver` 锚点防抖。
+///
+/// 内部通过独立代理对象托管 `UITableViewDataSource` / `UITableViewDelegate` / `UITableViewDataSourcePrefetching`；
+/// 如需监听滚动事件，请设置 `scrollViewDelegate` 而非直接覆盖 `delegate`。
 @MainActor
-public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, RowView: View & Sendable>: UITableView,
-    UITableViewDataSource,
-    UITableViewDelegate,
-    UITableViewDataSourcePrefetching
-{
+public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, RowView: View & Sendable>: UITableView {
     private struct CacheKey: Hashable, Sendable {
         let id: ID
         let revision: Int
         let widthBucket: Int
+    }
+
+    @MainActor
+    private final class _TableProxy: NSObject, UITableViewDataSource, UITableViewDelegate, UITableViewDataSourcePrefetching {
+        weak var owner: ComposeTableView<Item, ID, RowView>?
+
+        func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+            owner?.items.count ?? 0
+        }
+
+        func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+            owner?.heightIndex.height(at: indexPath.row) ?? 120
+        }
+
+        func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+            owner?.resolvedLayout(forRow: indexPath.row).frame.height ?? 0
+        }
+
+        func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            guard let owner,
+                  let cell = tableView.dequeueReusableCell(
+                      withIdentifier: _ComposeTableCell.reuseID,
+                      for: indexPath
+                  ) as? _ComposeTableCell
+            else {
+                return UITableViewCell()
+            }
+            let result = owner.resolvedLayout(forRow: indexPath.row)
+            cell.render(result, reusePool: owner.reusePool)
+            return cell
+        }
+
+        func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            guard let owner, owner.items.indices.contains(indexPath.row) else { return }
+            owner.onSelectItem?(indexPath.row, owner.items[indexPath.row])
+        }
+
+        func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
+            guard let owner,
+                  let first = indexPaths.map(\.row).min(),
+                  let last = indexPaths.map(\.row).max() else { return }
+            owner.preheat(around: first, count: min(24, last - first + 1))
+        }
+
+        // MARK: - 滚动代理转发（不破坏内部行高与选中分发）
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewDidScroll?(scrollView)
+        }
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewWillBeginDragging?(scrollView)
+        }
+
+        func scrollViewWillEndDragging(
+            _ scrollView: UIScrollView,
+            withVelocity velocity: CGPoint,
+            targetContentOffset: UnsafeMutablePointer<CGPoint>
+        ) {
+            owner?.scrollViewDelegate?.scrollViewWillEndDragging?(
+                scrollView,
+                withVelocity: velocity,
+                targetContentOffset: targetContentOffset
+            )
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            owner?.scrollViewDelegate?.scrollViewDidEndDragging?(scrollView, willDecelerate: decelerate)
+        }
+
+        func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewWillBeginDecelerating?(scrollView)
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewDidEndDecelerating?(scrollView)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewDidEndScrollingAnimation?(scrollView)
+        }
+
+        func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+            owner?.scrollViewDelegate?.scrollViewShouldScrollToTop?(scrollView) ?? true
+        }
+
+        func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+            owner?.scrollViewDelegate?.scrollViewDidScrollToTop?(scrollView)
+        }
     }
 
     public let reusePool: ViewReusePool
@@ -56,7 +144,10 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
     public private(set) var heightIndex = HeightIndex(spacing: 0)
     public var defaultEstimatedHeight: CGFloat = 120
     public var onSelectItem: (@MainActor (Int, Item) -> Void)?
+    /// 外部滚动监听代理（避免直接覆写 `UITableView.delegate` 破坏内部行高求解与点击分发）
+    public weak var scrollViewDelegate: (any UIScrollViewDelegate)?
 
+    private let proxy = _TableProxy()
     private let idProvider: @Sendable (Item) -> ID
     private let revisionProvider: @Sendable (Item) -> Int
     private let rowBuilder: @Sendable (Item) -> RowView
@@ -77,12 +168,13 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
         self.revisionProvider = revision
         self.rowBuilder = row
         super.init(frame: .zero, style: style)
+        proxy.owner = self
         backgroundColor = .clear
         separatorStyle = .none
         register(_ComposeTableCell.self, forCellReuseIdentifier: _ComposeTableCell.reuseID)
-        dataSource = self
-        delegate = self
-        prefetchDataSource = self
+        dataSource = proxy
+        delegate = proxy
+        prefetchDataSource = proxy
     }
 
     @available(*, unavailable)
@@ -232,43 +324,6 @@ public final class ComposeTableView<Item: Sendable, ID: Hashable & Sendable, Row
             heightIndex.update(at: row, height: result.frame.height)
         }
         return result
-    }
-
-    // MARK: - UITableViewDataSource / Delegate / Prefetching
-
-    public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        items.count
-    }
-
-    public func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
-        heightIndex.height(at: indexPath.row)
-    }
-
-    public func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        resolvedLayout(forRow: indexPath.row).frame.height
-    }
-
-    public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        guard let cell = dequeueReusableCell(
-            withIdentifier: _ComposeTableCell.reuseID,
-            for: indexPath
-        ) as? _ComposeTableCell else {
-            return UITableViewCell()
-        }
-        let result = resolvedLayout(forRow: indexPath.row)
-        cell.render(result, reusePool: reusePool)
-        return cell
-    }
-
-    public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        guard items.indices.contains(indexPath.row) else { return }
-        onSelectItem?(indexPath.row, items[indexPath.row])
-    }
-
-    public func tableView(_ tableView: UITableView, prefetchRowsAt indexPaths: [IndexPath]) {
-        guard let first = indexPaths.map(\.row).min(),
-              let last = indexPaths.map(\.row).max() else { return }
-        preheat(around: first, count: min(24, last - first + 1))
     }
 }
 #endif

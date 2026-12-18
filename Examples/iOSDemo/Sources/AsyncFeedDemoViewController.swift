@@ -10,7 +10,7 @@ struct FeedItem: Sendable {
     let isVIP: Bool
     let body: String
     let tag: String
-    let accent: UInt32
+    let accent: ComposeColor
 }
 
 // MARK: - 声明式 View（样式 + 内容 + 布局只写一次，支持后台无锁测量）
@@ -34,15 +34,15 @@ struct FeedCardView: View, Sendable {
                 },
                 update: { label, _ in
                     label.text = "#\(item.id % 100)"
-                    label.backgroundColor = uiColor(item.accent)
+                    label.backgroundColor = item.accent.uiColor
                 }
             )
 
             VStack(spacing: 6) {
                 HStack(spacing: 6, alignment: .center) {
-                    Text(item.author, fontSize: 15, maxLines: 1, color: 0x0F172A)
+                    Text(item.author, fontSize: 15, weight: .semibold, maxLines: 1, color: 0x0F172A)
                     if item.isVIP {
-                        Text("PRO", fontSize: 10, maxLines: 1, color: 0xFFFFFF)
+                        Text("PRO", fontSize: 10, weight: .bold, maxLines: 1, color: 0xFFFFFF)
                             .padding(EdgeInsets(horizontal: 6, vertical: 2))
                             .background(0xF59E0B, cornerRadius: 4)
                     }
@@ -60,72 +60,34 @@ struct FeedCardView: View, Sendable {
     }
 }
 
-// MARK: - 极简托管 Cell（零子视图属性、零 AutoLayout，完全由 LayoutMountView + 共享 ViewReusePool 驱动）
-
-final class AsyncFeedCell: UITableViewCell {
-    static let reuseID = "AsyncFeedCell"
-
-    private let mountView = LayoutMountView()
-
-    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        selectionStyle = .none
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-        contentView.addSubview(mountView)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        mountView.frame = contentView.bounds
-    }
-
-    func render(_ layoutResult: LayoutResult, reusePool: ViewReusePool) {
-        mountView.frame = contentView.bounds
-        mountView.render(layoutResult, reusePool: reusePool)
-    }
-}
-
-// MARK: - 场景 2：整页声明式（HUD + HostedView(tableView)）+ 后台异步预排 + 跨 Cell 复用池
+// MARK: - 场景 2：ComposeTableView 开箱即用列表（零自定义 Cell、零 DataSource 样板、内置 LRU 预排与锚点防抖）
 
 @MainActor
 @Observable
 private final class AsyncFeedHUDState {
-    var statusText = "准备后台预排 1,000 条异构卡片..."
+    var statusText = "ComposeTableView 已就绪：1,000 条异构卡片"
 }
 
-final class AsyncFeedDemoViewController: ComposeHostingController, UITableViewDataSource, UITableViewDelegate {
-    private struct CacheKey: Hashable, Sendable {
-        let id: Int
-        let width: Int
-    }
-
+final class AsyncFeedDemoViewController: ComposeHostingController, UIScrollViewDelegate {
     private let hudState: AsyncFeedHUDState
-    private let tableView: UITableView
-    private let resultCache = LayoutResultCache<CacheKey>(capacity: 2048)
-    private let cellReusePool = ViewReusePool(maxPerReuseID: 64)
-    private var items: [FeedItem] = []
-    private var heightIndex = HeightIndex(spacing: 0)
+    private let tableView: ComposeTableView<FeedItem, Int, FeedCardView>
     private var nextID = 1_000
-    private var lastWidth: CGFloat = 0
-    private var preheatTask: Task<Void, Never>?
 
     init() {
         let hudState = AsyncFeedHUDState()
-        let tableView = UITableView(frame: .zero, style: .plain)
+        let tableView = ComposeTableView<FeedItem, Int, FeedCardView>(
+            cacheCapacity: 2048,
+            reusePool: ViewReusePool(maxPerReuseID: 64),
+            id: { $0.id }
+        ) { item in
+            FeedCardView(item: item)
+        }
         self.hudState = hudState
         self.tableView = tableView
-
-        var onLayoutReady: (@MainActor () -> Void)?
 
         super.init(
             scrollable: false,
             reusePool: ViewReusePool(maxPerReuseID: 32),
-            onCommit: { _ in
-                onLayoutReady?()
-            },
             synchronousContent: {
                 VStack(spacing: 0) {
                     HStack(alignment: .center) {
@@ -140,10 +102,6 @@ final class AsyncFeedDemoViewController: ComposeHostingController, UITableViewDa
                 }
             }
         )
-
-        onLayoutReady = { [weak self] in
-            self?.handleTableWidthIfNeeded()
-        }
     }
 
     override func viewDidLoad() {
@@ -155,14 +113,14 @@ final class AsyncFeedDemoViewController: ComposeHostingController, UITableViewDa
             UIBarButtonItem(title: "#500", style: .plain, target: self, action: #selector(jumpToMiddle)),
         ]
 
-        let palette: [UInt32] = [0x2563EB, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        let palette: [ComposeColor] = [0x2563EB, 0x10B981, 0x8B5CF6, 0xF59E0B, 0xEC4899, 0x06B6D4]
         let samples = [
             "FeedCardView 声明一次样式与布局，后台无锁完成 CoreText 排版与高度求解，主线程零重复排版直接挂载。",
             "View 与 LayoutCore 正交分层：几何通道负责算高与相对坐标，MountEngine 负责 ViewID Diff 与跨 Cell 复用。",
-            "当列表顶部插入新动态时，使用 ScrollAnchorResolver 捕获可视首项锚点并补偿 contentOffset.y，确保阅读位置零跳动。",
+            "当列表顶部插入新动态时，ComposeTableView 内置 ScrollAnchorResolver 捕获锚点并补偿 contentOffset.y，确保零跳动。",
             "非 VIP 行的 PRO 徽章会在 Diff 时自动回收到共享 ViewReusePool，供其他 Cell 零分配复用。",
         ]
-        items = (0..<1_000).map { i in
+        let initialItems = (0..<1_000).map { i in
             FeedItem(
                 id: i,
                 author: "Swift 开发者 #\(i)",
@@ -172,124 +130,35 @@ final class AsyncFeedDemoViewController: ComposeHostingController, UITableViewDa
                 accent: palette[i % palette.count]
             )
         }
-        heightIndex = HeightIndex(heights: Array(repeating: 112, count: items.count), spacing: 0)
-
-        tableView.backgroundColor = .clear
-        tableView.separatorStyle = .none
-        tableView.register(AsyncFeedCell.self, forCellReuseIdentifier: AsyncFeedCell.reuseID)
-        tableView.dataSource = self
-        tableView.delegate = self
+        tableView.scrollViewDelegate = self
+        tableView.setItems(initialItems) { _ in 112 }
+        refreshHUD()
     }
 
-    deinit {
-        preheatTask?.cancel()
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        refreshHUD()
     }
 
-    private func handleTableWidthIfNeeded() {
-        let width = tableView.bounds.width
-        guard width > 0, abs(width - lastWidth) > 0.5 else { return }
-        lastWidth = width
-        preheatLayouts(forWidth: width)
-    }
-
-    private func layoutResult(for index: Int) -> LayoutResult {
-        let item = items[index]
-        let width = max(240, tableView.bounds.width)
-        let key = CacheKey(id: item.id, width: Int(width.rounded()))
-        if let hit = resultCache.get(key) {
-            return hit
-        }
-        // 缓存未命中时同步兜底（View.layout 线程无关，零白屏）
-        let computed = FeedCardView(item: item).layout(in: .fixed(width: width))
-        resultCache.set(computed, for: key)
-        heightIndex.update(at: index, height: computed.frame.height)
-        return computed
-    }
-
-    private func preheatLayouts(forWidth width: CGFloat) {
-        preheatTask?.cancel()
-        let snapshot = items
-        let cache = resultCache
-        let intWidth = Int(width.rounded())
-
-        preheatTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let start = CFAbsoluteTimeGetCurrent()
-            var computedHeights = Array<CGFloat>(repeating: 0, count: snapshot.count)
-            for i in snapshot.indices {
-                if Task.isCancelled { return }
-                let item = snapshot[i]
-                let key = CacheKey(id: item.id, width: intWidth)
-                let res: LayoutResult
-                if let hit = cache.get(key) {
-                    res = hit
-                } else {
-                    res = FeedCardView(item: item).layout(in: .fixed(width: width))
-                    cache.set(res, for: key)
-                }
-                computedHeights[i] = res.frame.height
-            }
-            let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-            await MainActor.run { [weak self] in
-                guard let self, !Task.isCancelled else { return }
-                self.heightIndex = HeightIndex(heights: computedHeights, spacing: 0)
-                self.hudState.statusText = String(
-                    format: "View 预排 1,000 条: %.1f ms | 缓存: %d | 复用池: %d",
-                    elapsedMs, self.resultCache.count, self.cellReusePool.totalCount
-                )
-                self.tableView.reloadData()
-            }
-        }
+    private func refreshHUD() {
+        hudState.statusText = "条目: \(tableView.items.count) | LRU 缓存: \(tableView.cachedLayoutCount) | 复用池: \(tableView.reusePool.totalCount)"
     }
 
     @objc private func insertAtTop() {
-        let currentY = tableView.contentOffset.y
-        let anchor = ScrollAnchorResolver.captureAnchor(contentOffsetY: currentY, index: heightIndex) { items[$0].id }
-
         let newItem = FeedItem(
             id: nextID,
             author: "新动态 #\(nextID)",
             isVIP: true,
-            body: "通过顶部插入演示 ScrollAnchorResolver 锚点补偿，当前阅读位置保持不动。",
+            body: "通过 ComposeTableView.insertAtTopKeepingAnchor 自动补偿锚点，当前阅读位置保持不动。",
             tag: "#New",
             accent: 0xEF4444
         )
         nextID += 1
-        let width = max(240, tableView.bounds.width)
-        let res = FeedCardView(item: newItem).layout(in: .fixed(width: width))
-        resultCache.set(res, for: CacheKey(id: newItem.id, width: Int(width.rounded())))
-        items.insert(newItem, at: 0)
-        heightIndex.insert(res.frame.height, at: 0)
-        tableView.reloadData()
-
-        if currentY > 10, let anchor,
-           let newY = ScrollAnchorResolver.compensatedOffsetY(for: anchor, newIndex: heightIndex, indexForID: { id in items.firstIndex { $0.id == id } })
-        {
-            tableView.setContentOffset(CGPoint(x: 0, y: newY), animated: false)
-            hudState.statusText = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)，锚点补偿完成"
-        } else {
-            hudState.statusText = "顶部插入 #\(newItem.id) (+\(Int(res.frame.height))pt)"
-        }
+        tableView.insertAtTopKeepingAnchor([newItem])
+        hudState.statusText = "顶部插入 #\(newItem.id)（锚点补偿完成）| 缓存: \(tableView.cachedLayoutCount)"
     }
 
     @objc private func jumpToMiddle() {
-        guard items.count > 500 else { return }
+        guard tableView.items.count > 500 else { return }
         tableView.scrollToRow(at: IndexPath(row: 500, section: 0), at: .top, animated: true)
-    }
-
-    // MARK: - UITableViewDataSource / Delegate
-
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        items.count
-    }
-
-    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        heightIndex.height(at: indexPath.row)
-    }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: AsyncFeedCell.reuseID, for: indexPath) as! AsyncFeedCell
-        let result = layoutResult(for: indexPath.row)
-        cell.render(result, reusePool: cellReusePool)
-        return cell
     }
 }

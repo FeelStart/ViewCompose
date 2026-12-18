@@ -50,16 +50,16 @@ final class ReactiveShowcaseState {
 
 private struct ActionPill: View, Sendable {
     let title: String
-    let fill: UInt32
-    let textColor: UInt32
-    let border: UInt32?
+    let fill: ComposeColor
+    let textColor: ComposeColor
+    let border: ComposeColor?
     let action: @MainActor @Sendable () -> Void
 
     init(
         _ title: String,
-        fill: UInt32,
-        textColor: UInt32 = 0xFFFFFF,
-        border: UInt32? = nil,
+        fill: ComposeColor,
+        textColor: ComposeColor = 0xFFFFFF,
+        border: ComposeColor? = nil,
         action: @escaping @MainActor @Sendable () -> Void
     ) {
         self.title = title
@@ -90,7 +90,7 @@ private struct ReactiveShowcasePageView: View, Sendable {
     let onBurst: @MainActor @Sendable () -> Void
     let onToggleWireframe: @MainActor @Sendable () -> Void
 
-    private var accentColor: UInt32 {
+    private var accentColor: ComposeColor {
         [0x0EA5E9, 0x8B5CF6, 0x10B981][themeIndex % 3]
     }
 
@@ -99,7 +99,7 @@ private struct ReactiveShowcasePageView: View, Sendable {
     }
 
     var body: some View {
-        let palette: [UInt32] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
+        let palette: [ComposeColor] = [0x3B82F6, 0x8B5CF6, 0x10B981, 0xF59E0B, 0xEC4899, 0x06B6D4]
         VStack(spacing: 14) {
             // 顶部说明卡：强调零 addSubview / 零 viewDidLayoutSubviews
             VStack(spacing: 6) {

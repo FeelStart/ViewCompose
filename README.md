@@ -10,12 +10,20 @@
   - `View/`：`ViewCore` / `ViewBuilder` / `ComposeColor`（封装内部表示，支持 Hex/RGBA、`.opacity(_:)`、Dark Mode 动态色与系统语义色）/ `ViewPrimitives`（与 `Layout` 正交的声明式 `View` 协议、`@ViewBuilder`、`ViewID` 修饰器穿透、`MountSpec` 含可选 `reuseID`、`stateKey` 与 `onRecycle` 钩子、`MountLeaf`、`Text`、`ColorView`、`Image`、`.onTap`、`PlatformView`、`HostedView`）与 `MountEngine`（按 `ViewID` Diff、维护 `UIView`/`NSView` 与纯 `CALayer` 混排 Z-Order、宿主级统一 Hit-Test、支持 `visibleRect` 增量挂载与跨 Cell 共享 `ViewReusePool`）。
   - `Runtime/`：`ListEngine`（`HeightIndex` Order-Statistic B-Tree $O(\log N)$ 增删改查、`ScrollAnchorResolver` 锚点防抖动、`LazyList` 同时支持 `Layout` 与声明式 `View` 虚拟化）、`AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度与 $O(1)$ LRU `LayoutResultCache`）、`ReactiveLayout`（Swift `Observation` 响应式驱动，支持 `InitialLayoutMode.syncFirstFrame` 与 RunLoop `.beforeCommit` 帧合批）。
   - `Platform/`：`ComposeHostingController`（UIKit/AppKit 纯声明式 VC 宿主，默认首帧同步防闪烁、帧合批，iOS 支持 `incrementalMount`）、`ComposeTableView`（iOS 开箱即用声明式列表，内部代理隔离并支持 `scrollViewDelegate` 转发，内置时间片预算后台预排、复用池、锚点防抖与 `applyItems` 增量差分）、`UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound`/`.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）。
+  - `ViewCompose.swift`：总入口，重新导出 `LayoutCore` 并提供 `visitFrames(origin:scale:visibleRect:_:)` 绝对坐标展开、视口剪枝与边缘像素对齐。
+
+## 安装（Swift Package Manager）
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/FeelStart/ViewCompose.git", branch: "main")
+]
+```
 
 ## 平台支持分级
 
 - **iOS 17+（主平台，一级支持）**：提供完整声明式渲染、`ComposeHostingController`、`ComposeTableView`、Dark Mode 实时响应、VoiceOver 无障碍与存量 `UIView` 互操作。
 - **macOS 14+（辅助平台，跨平台验证与基础宿主）**：提供完整跨平台 `LayoutCore` / `View` / `Runtime` 内核、`LayoutMountView`、`ComposeHostingController` 与 `NSView.applyLayout` 基础桥接（不包含 UIKit 专属的 `ComposeTableView` / `Bound`）。
-  - `ViewCompose.swift`：总入口，重新导出 `LayoutCore` 并提供 `visitFrames(origin:scale:_:)` 绝对坐标展开与边缘像素对齐。
 
 ## 设计文档
 
@@ -40,3 +48,7 @@ open Examples/iOSDemo/ViewComposeDemoIOS.xcodeproj
 # 运行单元测试
 swift test
 ```
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

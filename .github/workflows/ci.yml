@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-test:
+    name: macOS Tests & Smoke
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Run Swift Package tests
+        run: swift test
+
+      - name: Run macOS Demo smoke test
+        run: swift run --package-path Examples/macOSDemo ViewComposeDemoMacOS --smoke
+
+  ios-build:
+    name: iOS Demo Build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build iOS Demo (Simulator)
+        run: |
+          xcodebuild \
+            -workspace ViewCompose.xcworkspace \
+            -scheme ViewComposeDemoIOS \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

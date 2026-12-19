@@ -512,3 +512,55 @@ private struct MockBoxView: View, Sendable {
     #expect(pool.totalCount == 0)
     #expect(host.subviews.map(\.lastValue) == ["row-10", "row-11", "row-12"])
 }
+
+@Test @MainActor func mountSpecAndAlignmentLineCoexistInPayloadGroup() {
+    let counter = MakeCounter()
+    let host = MockHost()
+    let engine = MountEngine()
+    let make: @MainActor @Sendable () -> AnyObject = { counter.next() }
+
+    struct BaselineMountMeasure: Layout, Sendable {
+        func layout(in constraints: SizeConstraints) -> LayoutResult {
+            LayoutResult(frame: CGRect(x: 0, y: 0, width: 80, height: 24))
+                .addingAlignmentLine(.firstBaseline, value: 18)
+        }
+    }
+
+    let leaf = MountLeaf(
+        measure: BaselineMountMeasure(),
+        reuseID: "baseline-leaf",
+        stateKey: AnyHashableSendable("v1"),
+        make: make,
+        update: { obj, _ in
+            guard let v = obj as? MockView else { return }
+            v.lastValue = "mounted"
+            v.updateCount += 1
+        }
+    )
+    let result = leaf.layout(in: .atMost(width: 200))
+    let decorated = result.addingAlignmentLine(.firstBaseline, value: 18)
+    #expect(resolveAlignmentLine(.firstBaseline, in: decorated) == 18)
+
+    engine.mount(decorated, in: host)
+    #expect(host.subviews.count == 1)
+    #expect(host.subviews[0].lastValue == "mounted")
+    #expect(host.subviews[0].updateCount == 1)
+}
+
+@Test func viewLayoutDataKeyPenetratesViewModifiers() {
+    enum StickyHeaderKey: LayoutDataKey {
+        static let defaultValue: Bool = false
+    }
+
+    let view = Text("Section", fontSize: 14)
+        .layoutData(StickyHeaderKey.self, true)
+        .padding(8)
+        .background(.systemBackground, cornerRadius: 8)
+        .onTap {}
+
+    let layout = HStack {
+        view
+    }
+    let result = layout.layout(in: .atMost(width: 200))
+    #expect(result.frame.width > 0 && result.frame.height > 0)
+}

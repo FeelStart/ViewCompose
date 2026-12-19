@@ -17,6 +17,7 @@
 		AA0000090000000000000001 /* ShowcaseFeedViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000001 /* ShowcaseFeedViewController.swift */; };
 		AA0000100000000000000001 /* AboutViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000100000000000000001 /* AboutViewController.swift */; };
 		AA0000110000000000000001 /* StorefrontDemoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000110000000000000001 /* StorefrontDemoViewController.swift */; };
+		AA0000120000000000000001 /* RichTextDemoViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000001 /* RichTextDemoViewController.swift */; };
 		AA0000070000000000000001 /* ViewCompose in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000020000000000000001 /* ViewCompose */; };
 /* End PBXBuildFile section */
 
@@ -31,6 +32,7 @@
 		BB0000090000000000000001 /* ShowcaseFeedViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShowcaseFeedViewController.swift; sourceTree = "<group>"; };
 		BB0000100000000000000001 /* AboutViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutViewController.swift; sourceTree = "<group>"; };
 		BB0000110000000000000001 /* StorefrontDemoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorefrontDemoViewController.swift; sourceTree = "<group>"; };
+		BB0000120000000000000001 /* RichTextDemoViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichTextDemoViewController.swift; sourceTree = "<group>"; };
 		BB0000070000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB0000990000000000000001 /* ViewComposeDemoIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ViewComposeDemoIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -68,6 +70,7 @@
 				BB0000090000000000000001 /* ShowcaseFeedViewController.swift */,
 				BB0000100000000000000001 /* AboutViewController.swift */,
 				BB0000110000000000000001 /* StorefrontDemoViewController.swift */,
+				BB0000120000000000000001 /* RichTextDemoViewController.swift */,
 				BB0000070000000000000001 /* Info.plist */,
 			);
 			path = Sources;
@@ -149,6 +152,7 @@
 				AA0000090000000000000001 /* ShowcaseFeedViewController.swift in Sources */,
 				AA0000100000000000000001 /* AboutViewController.swift in Sources */,
 				AA0000110000000000000001 /* StorefrontDemoViewController.swift in Sources */,
+				AA0000120000000000000001 /* RichTextDemoViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

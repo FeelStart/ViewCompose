@@ -59,23 +59,7 @@ public enum VerticalAlignment: Hashable, Sendable {
 
 /// 提取布局结果的首行基线偏移（相对于自身顶部）；递归穿透修饰容器，便于 `Text(...).padding(...)` 参与基线对齐。
 func _resolveFirstBaseline(of result: LayoutResult) -> CGFloat? {
-    #if canImport(CoreText)
-    if let artifact = result.payload as? TextLayoutArtifact, let baseline = artifact.firstBaseline {
-        return baseline
-    }
-    if let spec = result.payload as? MountSpec,
-       let artifact = spec.artifact as? TextLayoutArtifact,
-       let baseline = artifact.firstBaseline
-    {
-        return baseline
-    }
-    #endif
-    for child in result.children {
-        if let childBaseline = _resolveFirstBaseline(of: child) {
-            return child.frame.minY + childBaseline
-        }
-    }
-    return nil
+    resolveAlignmentLine(.firstBaseline, in: result)
 }
 
 public struct Alignment: Hashable, Sendable {
@@ -115,9 +99,16 @@ public struct Weight<Child> {
     }
 }
 
-extension Weight: Layout, _WeightProviding, _TransparentLayoutWrapper where Child: Layout {
+extension Weight: Layout, _WeightProviding, _LayoutDataProviding, _TransparentLayoutWrapper where Child: Layout {
     var _layoutWeight: CGFloat { max(0, value) }
     var _wrappedLayout: any Layout { child }
+
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        if K.self == WeightKey.self {
+            return max(0, value) as? K.Value
+        }
+        return nil
+    }
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         child.layout(in: constraints)
@@ -133,6 +124,8 @@ protocol _LayoutPriorityProviding {
 }
 
 func _resolveLayoutPriority(_ layout: any Layout) -> Double {
+    let resolved = resolveLayoutData(LayoutPriorityKey.self, on: layout)
+    if resolved != LayoutPriorityKey.defaultValue { return resolved }
     if let prioritized = layout as? any _LayoutPriorityProviding {
         return prioritized._layoutPriority
     }
@@ -152,9 +145,16 @@ public struct LayoutPriority<Child> {
     }
 }
 
-extension LayoutPriority: Layout, _LayoutPriorityProviding, _TransparentLayoutWrapper where Child: Layout {
+extension LayoutPriority: Layout, _LayoutPriorityProviding, _LayoutDataProviding, _TransparentLayoutWrapper where Child: Layout {
     var _layoutPriority: Double { value }
     var _wrappedLayout: any Layout { child }
+
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        if K.self == LayoutPriorityKey.self {
+            return value as? K.Value
+        }
+        return nil
+    }
 
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         child.layout(in: constraints)
@@ -170,6 +170,9 @@ protocol _SpacerProviding {
 }
 
 func _resolveSpacerMinLength(_ layout: any Layout) -> CGFloat? {
+    if let resolved = resolveLayoutData(SpacerMinLengthKey.self, on: layout) {
+        return resolved
+    }
     if let spacer = layout as? any _SpacerProviding {
         return spacer._spacerMinLength
     }
@@ -179,10 +182,20 @@ func _resolveSpacerMinLength(_ layout: any Layout) -> CGFloat? {
     return nil
 }
 
-public struct Spacer: Layout, Sendable, _WeightProviding, _SpacerProviding {
+public struct Spacer: Layout, Sendable, _WeightProviding, _SpacerProviding, _LayoutDataProviding {
     public var minLength: CGFloat
     var _layoutWeight: CGFloat { 1 }
     var _spacerMinLength: CGFloat { minLength }
+
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        if K.self == WeightKey.self {
+            return CGFloat(1) as? K.Value
+        }
+        if K.self == SpacerMinLengthKey.self {
+            return Optional(minLength) as? K.Value
+        }
+        return nil
+    }
 
     public init(minLength: CGFloat = 0) {
         self.minLength = max(0, minLength)
@@ -236,7 +249,11 @@ public struct Sized<Child> {
     }
 }
 
-extension Sized: Layout where Child: Layout {
+extension Sized: Layout, _LayoutDataProviding where Child: Layout {
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        _resolveLayoutDataOptional(key, on: child)
+    }
+
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let clampedW = width.map { min(max($0, constraints.minWidth), constraints.maxWidth) }
@@ -297,7 +314,11 @@ public struct Padding<Child> {
     }
 }
 
-extension Padding: Layout where Child: Layout {
+extension Padding: Layout, _LayoutDataProviding where Child: Layout {
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        _resolveLayoutDataOptional(key, on: child)
+    }
+
     public func layout(in constraints: SizeConstraints) -> LayoutResult {
         if Task.isCancelled { return LayoutResult() }
         let h = insets.leading + insets.trailing

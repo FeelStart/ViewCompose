@@ -62,6 +62,13 @@ final class DemoHomeViewController: UITableViewController {
             tintColor: .systemPink,
             makeViewController: { StorefrontDemoViewController() }
         ),
+        DemoEntry(
+            title: "富文本与局部点击（RichText）",
+            subtitle: "多样式 TextSpan、跨行链接点击、与卡片 .onTap 共存、删除线、maxLines 截断与基线对齐",
+            systemImage: "text.badge.star",
+            tintColor: .systemBlue,
+            makeViewController: { RichTextDemoViewController() }
+        ),
     ]
 
     init() {

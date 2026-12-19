@@ -69,12 +69,36 @@ public struct AnyHashableSendable: Hashable, Sendable {
     }
 }
 
-/// 宿主级统一命中测试区域（由 `.onTap` 产出，不创建任何原生控件或常驻高亮视图）。
+/// 宿主级统一命中测试区域（由 `.onTap` 或 `RichText` 链接产出，不创建任何原生控件或常驻高亮视图）。
 struct _TapRegionSpec: Sendable {
     let id: ViewID
     let cornerRadius: CGFloat
     let accessibilityLabel: String?
+    /// 同一逻辑交互块（如跨行富文本链接）共享同一个分组键，按下时同组所有矩形联动高亮。
+    let highlightGroupID: String?
+    /// 自定义按下背景高亮色；`nil` 时使用适配深浅色的默认按压高亮。
+    let highlightColor: ComposeColor?
+    /// 高亮绘制时的额外外扩内边距（正值表示向外扩展，如富文本链接左右微扩 2pt）。
+    let highlightOutsets: EdgeInsets
     let action: @MainActor @Sendable () -> Void
+
+    init(
+        id: ViewID,
+        cornerRadius: CGFloat,
+        accessibilityLabel: String?,
+        highlightGroupID: String? = nil,
+        highlightColor: ComposeColor? = nil,
+        highlightOutsets: EdgeInsets = EdgeInsets(all: 0),
+        action: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.id = id
+        self.cornerRadius = cornerRadius
+        self.accessibilityLabel = accessibilityLabel
+        self.highlightGroupID = highlightGroupID
+        self.highlightColor = highlightColor
+        self.highlightOutsets = highlightOutsets
+        self.action = action
+    }
 }
 
 /// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。
@@ -156,6 +180,8 @@ protocol _TransparentLayoutWrapper {
 }
 
 func _resolveLayoutWeight(_ layout: any Layout) -> CGFloat {
+    let resolved = resolveLayoutData(WeightKey.self, on: layout)
+    if resolved != WeightKey.defaultValue { return resolved }
     if let weighted = layout as? any _WeightProviding {
         return weighted._layoutWeight
     }

@@ -57,6 +57,16 @@ extension Spacer: View, _ViewLowering {
     func _makeLayout(id: ViewID) -> any Layout { self }
 }
 
+extension LayoutData: View, _ViewLowering, _ExplicitViewID where Child: View {
+    func _makeLayout(id: ViewID) -> any Layout {
+        LayoutData<Key, _AnyLayoutBox>(Key.self, value: value, child: _AnyLayoutBox(base: _lowerView(child, id: id)))
+    }
+
+    func _resolveExplicitViewID(base: ViewID) -> ViewID? {
+        ViewCompose._resolveExplicitViewID(child, base: base)
+    }
+}
+
 extension Weight: View, _ViewLowering, _ExplicitViewID where Child: View {
     func _makeLayout(id: ViewID) -> any Layout {
         Weight<_AnyLayoutBox>(value, child: _AnyLayoutBox(base: _lowerView(child, id: id)))
@@ -406,6 +416,172 @@ private struct _TextMountedLayout: Layout, Sendable {
         return r
     }
 }
+
+// MARK: - 4.1.5 内置富文本原语：RichText（多样式片段 + 跨行可点击链接 + 与卡片 .onTap 共存，零额外链接视图）
+
+public struct RichText: View, Sendable, _ViewLowering {
+    public var spec: RichTextSpec
+    public var cache: RichTextLayoutCache?
+    /// 统一覆盖全部链接的按下背景高亮色；`nil` 时使用各 `TextSpan` 自身的 `highlightColor`（或链接色派生高亮）。
+    public var linkHighlightColor: ComposeColor?
+    /// 链接按下高亮圆角半径（默认 4pt）。
+    public var linkHighlightCornerRadius: CGFloat
+    /// 链接按下高亮向外扩展边距（默认左右 2pt、上下 1pt，避免贴死文字边缘）。
+    public var linkHighlightOutsets: EdgeInsets
+    public var onLinkTap: (@MainActor @Sendable (String) -> Void)?
+
+    public init(
+        _ spec: RichTextSpec,
+        cache: RichTextLayoutCache? = .shared,
+        linkHighlightColor: ComposeColor? = nil,
+        linkHighlightCornerRadius: CGFloat = 4,
+        linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
+        onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil
+    ) {
+        self.spec = spec
+        self.cache = cache
+        self.linkHighlightColor = linkHighlightColor
+        self.linkHighlightCornerRadius = linkHighlightCornerRadius
+        self.linkHighlightOutsets = linkHighlightOutsets
+        self.onLinkTap = onLinkTap
+    }
+
+    public init(
+        spans: [TextSpan],
+        defaultFontName: String? = nil,
+        defaultFontSize: CGFloat = 15,
+        defaultWeight: FontWeight = .regular,
+        defaultDesign: FontDesign = .default,
+        defaultColor: ComposeColor = .label,
+        alignment: TextAlignment = .leading,
+        lineSpacing: CGFloat = 0,
+        maxLines: Int = 0,
+        cache: RichTextLayoutCache? = .shared,
+        linkHighlightColor: ComposeColor? = nil,
+        linkHighlightCornerRadius: CGFloat = 4,
+        linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
+        onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil
+    ) {
+        self.spec = RichTextSpec(
+            spans: spans,
+            defaultFontName: defaultFontName,
+            defaultFontSize: defaultFontSize,
+            defaultWeight: defaultWeight,
+            defaultDesign: defaultDesign,
+            defaultColor: defaultColor,
+            alignment: alignment,
+            lineSpacing: lineSpacing,
+            maxLines: maxLines
+        )
+        self.cache = cache
+        self.linkHighlightColor = linkHighlightColor
+        self.linkHighlightCornerRadius = linkHighlightCornerRadius
+        self.linkHighlightOutsets = linkHighlightOutsets
+        self.onLinkTap = onLinkTap
+    }
+
+    public init(
+        defaultFontName: String? = nil,
+        defaultFontSize: CGFloat = 15,
+        defaultWeight: FontWeight = .regular,
+        defaultDesign: FontDesign = .default,
+        defaultColor: ComposeColor = .label,
+        alignment: TextAlignment = .leading,
+        lineSpacing: CGFloat = 0,
+        maxLines: Int = 0,
+        cache: RichTextLayoutCache? = .shared,
+        linkHighlightColor: ComposeColor? = nil,
+        linkHighlightCornerRadius: CGFloat = 4,
+        linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
+        onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil,
+        @TextSpanBuilder spans: () -> [TextSpan]
+    ) {
+        self.init(
+            spans: spans(),
+            defaultFontName: defaultFontName,
+            defaultFontSize: defaultFontSize,
+            defaultWeight: defaultWeight,
+            defaultDesign: defaultDesign,
+            defaultColor: defaultColor,
+            alignment: alignment,
+            lineSpacing: lineSpacing,
+            maxLines: maxLines,
+            cache: cache,
+            linkHighlightColor: linkHighlightColor,
+            linkHighlightCornerRadius: linkHighlightCornerRadius,
+            linkHighlightOutsets: linkHighlightOutsets,
+            onLinkTap: onLinkTap
+        )
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        _RichTextMountedLayout(
+            id: id,
+            spec: spec,
+            cache: cache,
+            linkHighlightColor: linkHighlightColor,
+            linkHighlightCornerRadius: linkHighlightCornerRadius,
+            linkHighlightOutsets: linkHighlightOutsets,
+            onLinkTap: onLinkTap
+        )
+    }
+}
+
+private struct _RichTextStateKey: Hashable, Sendable {
+    let spec: RichTextSpec
+    let width: CGFloat
+    let height: CGFloat
+}
+
+private struct _RichTextMountedLayout: Layout, Sendable {
+    let id: ViewID
+    let spec: RichTextSpec
+    let cache: RichTextLayoutCache?
+    let linkHighlightColor: ComposeColor?
+    let linkHighlightCornerRadius: CGFloat
+    let linkHighlightOutsets: EdgeInsets
+    let onLinkTap: (@MainActor @Sendable (String) -> Void)?
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let r = RichTextLayout(spec, cache: cache).layout(in: constraints)
+        let artifact = r.payload as? RichTextLayoutArtifact
+        let stateKey = AnyHashableSendable(_RichTextStateKey(spec: spec, width: r.frame.width, height: r.frame.height))
+        let mountSpec = MountSpec(
+            id: id,
+            reuseID: "ViewCompose.RichText",
+            stateKey: stateKey,
+            make: { _makeRichTextView() },
+            update: { view, artifact in
+                _updateRichTextView(view, artifact: artifact as? RichTextLayoutArtifact)
+            },
+            artifact: artifact
+        )
+
+        var linkChildren: [LayoutResult] = []
+        if let onLinkTap, let artifact, !artifact.linkTargets.isEmpty {
+            let resolved = artifact.resolvedLinkRects(inWidth: r.frame.width)
+            linkChildren.reserveCapacity(resolved.count)
+            for (index, item) in resolved.enumerated() {
+                let targetLink = item.target.link
+                // 同一个跨行链接片段共享同一个 highlightGroupID，按下时整段多行联动高亮
+                let groupID = "\(id.hashValue)-\(item.target.spanIndex)-\(targetLink)"
+                let resolvedHighlightColor = linkHighlightColor ?? item.target.highlightColor
+                let tapSpec = _TapRegionSpec(
+                    id: id.child(index),
+                    cornerRadius: linkHighlightCornerRadius,
+                    accessibilityLabel: item.target.accessibilityLabel ?? item.target.text,
+                    highlightGroupID: groupID,
+                    highlightColor: resolvedHighlightColor,
+                    highlightOutsets: linkHighlightOutsets,
+                    action: { onLinkTap(targetLink) }
+                )
+                linkChildren.append(LayoutResult(frame: item.rect, payload: tapSpec))
+            }
+        }
+
+        return LayoutResult(frame: r.frame, children: linkChildren, payload: mountSpec)
+    }
+}
 #endif
 
 // MARK: - 4.2 内置图像原语：Image（支持 SF Symbols 与资源名，Sendable + 自动复用 + 无障碍）
@@ -508,17 +684,20 @@ private struct _ImageMeasure: Layout, Sendable {
 public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID {
     public var content: Content
     public var cornerRadius: CGFloat?
+    public var highlightColor: ComposeColor?
     public var accessibilityLabel: String?
     public var action: @MainActor @Sendable () -> Void
 
     public init(
         content: Content,
         cornerRadius: CGFloat? = nil,
+        highlightColor: ComposeColor? = nil,
         accessibilityLabel: String? = nil,
         action: @escaping @MainActor @Sendable () -> Void
     ) {
         self.content = content
         self.cornerRadius = cornerRadius
+        self.highlightColor = highlightColor
         self.accessibilityLabel = accessibilityLabel
         self.action = action
     }
@@ -533,6 +712,7 @@ public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID 
             id: id,
             child: _lowerView(content, id: id.child(0)),
             cornerRadius: resolvedCornerRadius,
+            highlightColor: highlightColor,
             accessibilityLabel: accessibilityLabel,
             action: action
         )
@@ -545,6 +725,7 @@ private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
     let id: ViewID
     let child: any Layout
     let cornerRadius: CGFloat
+    let highlightColor: ComposeColor?
     let accessibilityLabel: String?
     let action: @MainActor @Sendable () -> Void
 
@@ -559,6 +740,7 @@ private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
             id: id.branch(2),
             cornerRadius: cornerRadius,
             accessibilityLabel: accessibilityLabel,
+            highlightColor: highlightColor,
             action: action
         )
         return LayoutResult(frame: CGRect(origin: .zero, size: r.frame.size), children: [r], payload: tapSpec)
@@ -588,6 +770,11 @@ public extension View {
         Weight(value, child: self)
     }
 
+    /// 为当前视图附加可穿透修饰器的自定义元数据，供父容器通过 `resolveLayoutData(_:on:)` 读取。
+    func layoutData<K: LayoutDataKey>(_ key: K.Type, _ value: K.Value) -> LayoutData<K, Self> {
+        LayoutData(key, value: value, child: self)
+    }
+
     func layoutPriority(_ value: Double) -> LayoutPriority<Self> {
         LayoutPriority(value, child: self)
     }
@@ -613,10 +800,17 @@ public extension View {
 
     func onTap(
         cornerRadius: CGFloat? = nil,
+        highlightColor: ComposeColor? = nil,
         accessibilityLabel: String? = nil,
         _ action: @escaping @MainActor @Sendable () -> Void
     ) -> TappableView<Self> {
-        TappableView(content: self, cornerRadius: cornerRadius, accessibilityLabel: accessibilityLabel, action: action)
+        TappableView(
+            content: self,
+            cornerRadius: cornerRadius,
+            highlightColor: highlightColor,
+            accessibilityLabel: accessibilityLabel,
+            action: action
+        )
     }
 }
 
@@ -654,6 +848,39 @@ private final class _CoreTextDisplayView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), let artifact else { return }
         let resolved = textColor.resolvedColor(with: traitCollection).cgColor
         artifact.draw(in: bounds, context: ctx, flipped: true, color: resolved)
+    }
+}
+
+@MainActor
+private final class _RichTextDisplayView: UIView {
+    var artifact: RichTextLayoutArtifact? {
+        didSet {
+            let text = artifact?.text ?? ""
+            isAccessibilityElement = !text.isEmpty
+            accessibilityLabel = text.isEmpty ? nil : text
+            setNeedsDisplay()
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.setNeedsDisplay()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext(), let artifact else { return }
+        let traits = traitCollection
+        artifact.draw(in: bounds, context: ctx, flipped: true) { color in
+            color.uiColor.resolvedColor(with: traits).cgColor
+        }
     }
 }
 
@@ -714,6 +941,17 @@ private func _updateCoreTextView(_ obj: AnyObject, artifact: TextLayoutArtifact?
 }
 
 @MainActor
+private func _makeRichTextView() -> AnyObject {
+    _RichTextDisplayView()
+}
+
+@MainActor
+private func _updateRichTextView(_ obj: AnyObject, artifact: RichTextLayoutArtifact?) {
+    guard let v = obj as? _RichTextDisplayView else { return }
+    v.artifact = artifact
+}
+
+@MainActor
 private func _makeImageView() -> AnyObject {
     let iv = UIImageView()
     iv.isUserInteractionEnabled = false
@@ -761,9 +999,10 @@ private func _updateImageView(
     iv.accessibilityTraits = .image
 }
 
-/// 泛型 UIKit 视图叶子：接入任意存量/自定义 `UIView`，享受 `ViewReusePool` 自动复用与 `onRecycle` 生命周期清理。
+/// 泛型 UIKit 视图叶子：接入任意存量/自定义 `UIView`，享受 `ViewReusePool` 自动复用、`stateKey` 跳过更新与 `onRecycle` 生命周期清理。
 public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
     public var reuseID: String?
+    public var stateKey: AnyHashableSendable?
     public var measure: Measure
     public var make: @MainActor @Sendable () -> V
     public var update: @MainActor @Sendable (V, (any Sendable)?) -> Void
@@ -771,12 +1010,14 @@ public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
 
     public init(
         reuseID: String? = String(describing: V.self),
+        stateKey: AnyHashableSendable? = nil,
         measure: Measure,
         make: @escaping @MainActor @Sendable () -> V,
         update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void,
         onRecycle: (@MainActor @Sendable (V) -> Void)? = nil
     ) {
         self.reuseID = reuseID
+        self.stateKey = stateKey
         self.measure = measure
         self.make = make
         self.update = update
@@ -796,6 +1037,7 @@ public struct PlatformView<V: UIView, Measure: Layout>: View, _ViewLowering {
         return MountLeaf(
             measure: measure,
             reuseID: reuseID,
+            stateKey: stateKey,
             make: { makeTyped() },
             update: { obj, artifact in
                 if let typed = obj as? V {
@@ -877,6 +1119,31 @@ private final class _CoreTextDisplayView: NSView {
 }
 
 @MainActor
+private final class _RichTextDisplayView: NSView {
+    var artifact: RichTextLayoutArtifact? {
+        didSet {
+            setAccessibilityElement(!(artifact?.text.isEmpty ?? true))
+            setAccessibilityRole(.staticText)
+            setAccessibilityValue(artifact?.text)
+            needsDisplay = true
+        }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let artifact else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            artifact.draw(in: bounds, context: ctx, flipped: true) { color in
+                color.nsColor.cgColor
+            }
+        }
+    }
+}
+
+@MainActor
 protocol _DynamicColorLayer: AnyObject {
     func applyDynamicColors(for appearance: NSAppearance)
 }
@@ -935,6 +1202,17 @@ private func _updateCoreTextView(_ obj: AnyObject, artifact: TextLayoutArtifact?
 }
 
 @MainActor
+private func _makeRichTextView() -> AnyObject {
+    _RichTextDisplayView()
+}
+
+@MainActor
+private func _updateRichTextView(_ obj: AnyObject, artifact: RichTextLayoutArtifact?) {
+    guard let v = obj as? _RichTextDisplayView else { return }
+    v.artifact = artifact
+}
+
+@MainActor
 private final class _NonInteractiveImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -984,9 +1262,10 @@ private func _updateImageView(
     iv.setAccessibilityLabel(accessibilityLabel)
 }
 
-/// 泛型 AppKit 视图叶子：接入任意存量/自定义 `NSView`，享受 `ViewReusePool` 自动复用与 `onRecycle` 生命周期清理。
+/// 泛型 AppKit 视图叶子：接入任意存量/自定义 `NSView`，享受 `ViewReusePool` 自动复用、`stateKey` 跳过更新与 `onRecycle` 生命周期清理。
 public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
     public var reuseID: String?
+    public var stateKey: AnyHashableSendable?
     public var measure: Measure
     public var make: @MainActor @Sendable () -> V
     public var update: @MainActor @Sendable (V, (any Sendable)?) -> Void
@@ -994,12 +1273,14 @@ public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
 
     public init(
         reuseID: String? = String(describing: V.self),
+        stateKey: AnyHashableSendable? = nil,
         measure: Measure,
         make: @escaping @MainActor @Sendable () -> V,
         update: @escaping @MainActor @Sendable (V, (any Sendable)?) -> Void,
         onRecycle: (@MainActor @Sendable (V) -> Void)? = nil
     ) {
         self.reuseID = reuseID
+        self.stateKey = stateKey
         self.measure = measure
         self.make = make
         self.update = update
@@ -1019,6 +1300,7 @@ public struct PlatformView<V: NSView, Measure: Layout>: View, _ViewLowering {
         return MountLeaf(
             measure: measure,
             reuseID: reuseID,
+            stateKey: stateKey,
             make: { makeTyped() },
             update: { obj, artifact in
                 if let typed = obj as? V {

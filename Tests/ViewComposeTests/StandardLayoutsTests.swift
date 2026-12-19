@@ -206,3 +206,76 @@ private struct TaggedBox: Layout, Sendable {
     #expect(abs(bigBaseline - smallBaseline) < 0.01)
     #expect(priceRow.children[1].frame.minY > priceRow.children[0].frame.minY)
 }
+
+@Test func customLayoutDataKeyPenetratesWrappers() {
+    enum ColumnSpanKey: LayoutDataKey {
+        static let defaultValue: Int = 1
+    }
+
+    let wrapped = TaggedBox(40, 20, id: "cell")
+        .layoutData(ColumnSpanKey.self, 3)
+        .padding(8)
+        .weight(2)
+        .layoutPriority(5)
+
+    #expect(resolveLayoutData(ColumnSpanKey.self, on: wrapped) == 3)
+    #expect(resolveLayoutData(WeightKey.self, on: wrapped) == 2)
+    #expect(resolveLayoutData(LayoutPriorityKey.self, on: wrapped) == 5)
+
+    let plain = TaggedBox(40, 20, id: "plain")
+    #expect(resolveLayoutData(ColumnSpanKey.self, on: plain) == 1)
+}
+
+@Test func customAlignmentLineAndEnvironmentPropagateCleanly() {
+    struct BaselineLeaf: Layout, Sendable {
+        let width: CGFloat
+        let height: CGFloat
+        let baseline: CGFloat
+
+        func layout(in constraints: SizeConstraints) -> LayoutResult {
+            let scale = LayoutEnvironment.current.displayScale
+            let result = LayoutResult(
+                frame: CGRect(origin: .zero, size: CGSize(width: width, height: height)),
+                payload: scale
+            )
+            return result.addingAlignmentLine(.firstBaseline, value: baseline)
+        }
+    }
+
+    let env = LayoutEnvironment(displayScale: 3, layoutDirection: .rightToLeft)
+    let row = HStack(spacing: 10, alignment: .firstBaseline) {
+        BaselineLeaf(width: 40, height: 30, baseline: 22)
+        BaselineLeaf(width: 40, height: 16, baseline: 10)
+    }.layout(in: .atMost(width: 200), environment: env)
+
+    #expect(row.children.count == 2)
+    #expect(row.children[0].frame.minY == 0)
+    #expect(row.children[1].frame.minY == 12)
+    #expect(resolveAlignmentLine(.firstBaseline, in: row.children[0]) == 22)
+    #expect(resolveAlignmentLine(.firstBaseline, in: row.children[1]) == 10)
+    #expect(LayoutEnvironment.current.displayScale == 1)
+}
+
+@Test func intrinsicSizeProvidingSupportsCustomAndDefaultFallback() {
+    struct CustomIntrinsicBox: Layout, IntrinsicSizeProviding, Sendable {
+        func minIntrinsicWidth(for height: CGFloat) -> CGFloat { 24 }
+        func maxIntrinsicWidth(for height: CGFloat) -> CGFloat { 120 }
+        func minIntrinsicHeight(for width: CGFloat) -> CGFloat { 16 }
+        func maxIntrinsicHeight(for width: CGFloat) -> CGFloat { width < 60 ? 48 : 24 }
+
+        func layout(in constraints: SizeConstraints) -> LayoutResult {
+            LayoutResult(frame: CGRect(origin: .zero, size: constraints.constrain(CGSize(width: 80, height: 24))))
+        }
+    }
+
+    let custom = CustomIntrinsicBox()
+    #expect(custom.minIntrinsicWidth() == 24)
+    #expect(custom.maxIntrinsicWidth() == 120)
+    #expect(custom.minIntrinsicHeight() == 16)
+    #expect(custom.maxIntrinsicHeight(for: 40) == 48)
+    #expect(custom.maxIntrinsicHeight(for: 100) == 24)
+
+    let fixed = FixedSize(width: 72, height: 28)
+    #expect(fixed.maxIntrinsicWidth() == 72)
+    #expect(fixed.maxIntrinsicHeight() == 28)
+}

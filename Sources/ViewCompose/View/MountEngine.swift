@@ -117,6 +117,41 @@ public final class MountEngine {
         return nil
     }
 
+    /// 返回与给定点击区域属于同一高亮分组的全部矩形（若无分组则仅返回其自身矩形）。
+    func highlightRegions(for region: (frame: CGRect, spec: _TapRegionSpec)) -> [(frame: CGRect, spec: _TapRegionSpec)] {
+        guard let groupID = region.spec.highlightGroupID else {
+            return [region]
+        }
+        let matched = tapRegions.filter { $0.spec.highlightGroupID == groupID }
+        return matched.isEmpty ? [region] : matched
+    }
+
+    /// 按外扩边距与宿主边界计算最终用于高亮绘制的矩形集合。
+    /// 返回给定点命中的高亮区域集合（跨行链接自动聚合为多行矩形，支持单元测试与自定义交互扩展）。
+    public func highlightRects(at point: CGPoint, clampedTo bounds: CGRect? = nil) -> [CGRect] {
+        guard let hit = hitTestTapRegion(at: point) else { return [] }
+        return highlightRects(for: hit, clampedTo: bounds)
+    }
+
+    func highlightRects(
+        for region: (frame: CGRect, spec: _TapRegionSpec),
+        clampedTo bounds: CGRect? = nil
+    ) -> [CGRect] {
+        highlightRegions(for: region).map { item in
+            let outsets = item.spec.highlightOutsets
+            var rect = CGRect(
+                x: item.frame.minX - outsets.leading,
+                y: item.frame.minY - outsets.top,
+                width: item.frame.width + outsets.leading + outsets.trailing,
+                height: item.frame.height + outsets.top + outsets.bottom
+            )
+            if let bounds {
+                rect = rect.intersection(bounds)
+            }
+            return rect
+        }.filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
+    }
+
     /// 将 `LayoutResult` 中的 `MountSpec` 节点按 `ViewID` Diff 挂载到宿主，并同步收集 `.onTap` 命中区域。
     /// 传入 `visibleRect` 时仅挂载与视口相交的子树（Incremental Mount），滚出视口的节点自动回收进 `reusePool`。
     public func mount(
@@ -132,11 +167,10 @@ public final class MountEngine {
         var seenIDs = Set<ViewID>()
 
         result.visitFrames(origin: origin, scale: scale, visibleRect: visibleRect) { rect, payload in
-            if let tap = payload as? _TapRegionSpec {
+            if let tap = _extractPayload(of: _TapRegionSpec.self, from: payload) {
                 desiredTaps.append((rect, tap))
-                return
             }
-            guard let spec = payload as? MountSpec else { return }
+            guard let spec = _extractPayload(of: MountSpec.self, from: payload) else { return }
             // 防止同一帧内重复 ViewID 导致悬空引用；仅保留首次出现并做 Debug 断言
             assert(!seenIDs.contains(spec.id), "Duplicate ViewID detected in a single mount pass: \(spec.id)")
             guard seenIDs.insert(spec.id).inserted else { return }
@@ -240,7 +274,14 @@ public final class LayoutMountView: UIView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
-    private var highlightLayer: CALayer?
+    private var activeHighlightFrames: [CGRect] = []
+    private var highlightLayer: CAShapeLayer?
+    private var highlightFadeGeneration: UInt64 = 0
+
+    private static let defaultHighlightColor = ComposeColor.dynamic(
+        light: .rgba(0, 0, 0, 0.08),
+        dark: .rgba(1, 1, 1, 0.14)
+    )
 
     public var mountedCount: Int { engine.mountedCount }
     /// 实际挂载的原生 `UIView` 数量（不含纯 `CALayer` 装饰节点）
@@ -314,6 +355,11 @@ public final class LayoutMountView: UIView, MountHost {
         engine.dispatchTap(at: point)
     }
 
+    /// 返回给定点按下时将会高亮的矩形集合（跨行富文本链接自动合并同组全部行矩形）。
+    public func highlightRects(at point: CGPoint) -> [CGRect] {
+        engine.highlightRects(at: point, clampedTo: bounds)
+    }
+
     // MARK: 宿主级统一 Hit-Test 与临时高亮层（零常驻点击/高亮 UIView）
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -339,6 +385,7 @@ public final class LayoutMountView: UIView, MountHost {
         let point = touch.location(in: self)
         if let region = engine.hitTestTapRegion(at: point) {
             activeTapRegion = region
+            activeHighlightFrames = engine.highlightRegions(for: region).map(\.frame)
             showHighlight(for: region)
         } else {
             super.touchesBegan(touches, with: event)
@@ -350,8 +397,12 @@ public final class LayoutMountView: UIView, MountHost {
             super.touchesMoved(touches, with: event)
             return
         }
-        let inside = region.frame.contains(touch.location(in: self))
+        let point = touch.location(in: self)
+        let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         highlightLayer?.isHidden = !inside
+        CATransaction.commit()
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -359,31 +410,47 @@ public final class LayoutMountView: UIView, MountHost {
             super.touchesEnded(touches, with: event)
             return
         }
-        let inside = touches.first.map { region.frame.contains($0.location(in: self)) } ?? false
-        clearHighlight()
+        let inside = touches.first.map { touch in
+            let point = touch.location(in: self)
+            return activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        } ?? false
+        clearHighlight(animated: inside)
         if inside {
             region.spec.action()
         }
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        clearHighlight()
+        clearHighlight(animated: false)
         super.touchesCancelled(touches, with: event)
     }
 
     private func showHighlight(for region: (frame: CGRect, spec: _TapRegionSpec)) {
+        let rects = engine.highlightRects(for: region, clampedTo: bounds)
+        guard !rects.isEmpty else { return }
+
+        highlightFadeGeneration &+= 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let overlay = highlightLayer ?? { () -> CALayer in
-            let l = CALayer()
+
+        let overlay = highlightLayer ?? { () -> CAShapeLayer in
+            let l = CAShapeLayer()
             l.zPosition = 10_000
             return l
         }()
-        overlay.frame = region.frame
-        overlay.cornerRadius = region.spec.cornerRadius
-        overlay.masksToBounds = region.spec.cornerRadius > 0
-        overlay.backgroundColor = UIColor.black.withAlphaComponent(0.08).cgColor
+        overlay.removeAllAnimations()
+        overlay.frame = bounds
+        let path = CGMutablePath()
+        let cornerRadius = max(0, region.spec.cornerRadius)
+        for rect in rects {
+            let r = min(cornerRadius, min(rect.width, rect.height) / 2)
+            path.addRoundedRect(in: rect, cornerWidth: r, cornerHeight: r)
+        }
+        overlay.path = path
+        let color = region.spec.highlightColor ?? Self.defaultHighlightColor
+        overlay.fillColor = color.uiColor.resolvedColor(with: traitCollection).cgColor
+        overlay.opacity = 1
         overlay.isHidden = false
         if overlay.superlayer !== layer {
             layer.addSublayer(overlay)
@@ -391,11 +458,38 @@ public final class LayoutMountView: UIView, MountHost {
         highlightLayer = overlay
     }
 
-    private func clearHighlight() {
+    private func clearHighlight(animated: Bool = false) {
         activeTapRegion = nil
-        if let overlay = highlightLayer {
+        activeHighlightFrames.removeAll(keepingCapacity: true)
+        guard let overlay = highlightLayer else { return }
+        highlightFadeGeneration &+= 1
+
+        if animated, !overlay.isHidden, overlay.superlayer === layer {
+            let generation = highlightFadeGeneration
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = overlay.opacity
+            fade.toValue = 0
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self, weak overlay] in
+                MainActor.assumeIsolated {
+                    guard let self, self.highlightFadeGeneration == generation else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlay?.removeFromSuperlayer()
+                    overlay?.opacity = 1
+                    CATransaction.commit()
+                }
+            }
+            overlay.opacity = 0
+            overlay.add(fade, forKey: "ViewCompose.HighlightFade")
+            CATransaction.commit()
+        } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            overlay.removeAllAnimations()
+            overlay.opacity = 1
             overlay.removeFromSuperlayer()
             CATransaction.commit()
         }
@@ -410,6 +504,10 @@ public final class LayoutMountView: UIView, MountHost {
             if let dynamic = sublayer as? any _DynamicColorLayer {
                 dynamic.applyDynamicColors(for: traitCollection)
             }
+        }
+        if let active = activeTapRegion, let overlay = highlightLayer {
+            let color = active.spec.highlightColor ?? Self.defaultHighlightColor
+            overlay.fillColor = color.uiColor.resolvedColor(with: traitCollection).cgColor
         }
     }
 
@@ -503,7 +601,14 @@ public final class LayoutMountView: NSView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
-    private var highlightLayer: CALayer?
+    private var activeHighlightFrames: [CGRect] = []
+    private var highlightLayer: CAShapeLayer?
+    private var highlightFadeGeneration: UInt64 = 0
+
+    private static let defaultHighlightColor = ComposeColor.dynamic(
+        light: .rgba(0, 0, 0, 0.08),
+        dark: .rgba(1, 1, 1, 0.14)
+    )
 
     public override var isFlipped: Bool { true }
     public var mountedCount: Int { engine.mountedCount }
@@ -569,12 +674,18 @@ public final class LayoutMountView: NSView, MountHost {
         engine.dispatchTap(at: point)
     }
 
+    /// 返回给定点按下时将会高亮的矩形集合（跨行富文本链接自动合并同组全部行矩形）。
+    public func highlightRects(at point: CGPoint) -> [CGRect] {
+        engine.highlightRects(at: point, clampedTo: bounds)
+    }
+
     // MARK: 宿主级统一点击分发与临时高亮层
 
     public override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if let region = engine.hitTestTapRegion(at: point) {
             activeTapRegion = region
+            activeHighlightFrames = engine.highlightRegions(for: region).map(\.frame)
             showHighlight(for: region)
         } else {
             super.mouseDown(with: event)
@@ -587,7 +698,11 @@ public final class LayoutMountView: NSView, MountHost {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        highlightLayer?.isHidden = !region.frame.contains(point)
+        let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        highlightLayer?.isHidden = !inside
+        CATransaction.commit()
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -596,28 +711,49 @@ public final class LayoutMountView: NSView, MountHost {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
-        let inside = region.frame.contains(point)
-        clearHighlight()
+        let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        clearHighlight(animated: inside)
         if inside {
             region.spec.action()
         }
     }
 
+    private func resolveHighlightCGColor(for spec: _TapRegionSpec) -> CGColor {
+        let color = spec.highlightColor ?? Self.defaultHighlightColor
+        var resolved: CGColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = color.nsColor.cgColor
+        }
+        return resolved
+    }
+
     private func showHighlight(for region: (frame: CGRect, spec: _TapRegionSpec)) {
         wantsLayer = true
         guard let hostLayer = layer else { return }
+        let rects = engine.highlightRects(for: region, clampedTo: bounds)
+        guard !rects.isEmpty else { return }
+
+        highlightFadeGeneration &+= 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let overlay = highlightLayer ?? { () -> CALayer in
-            let l = CALayer()
+
+        let overlay = highlightLayer ?? { () -> CAShapeLayer in
+            let l = CAShapeLayer()
             l.zPosition = 10_000
             return l
         }()
-        overlay.frame = region.frame
-        overlay.cornerRadius = region.spec.cornerRadius
-        overlay.masksToBounds = region.spec.cornerRadius > 0
-        overlay.backgroundColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        overlay.removeAllAnimations()
+        overlay.frame = bounds
+        let path = CGMutablePath()
+        let cornerRadius = max(0, region.spec.cornerRadius)
+        for rect in rects {
+            let r = min(cornerRadius, min(rect.width, rect.height) / 2)
+            path.addRoundedRect(in: rect, cornerWidth: r, cornerHeight: r)
+        }
+        overlay.path = path
+        overlay.fillColor = resolveHighlightCGColor(for: region.spec)
+        overlay.opacity = 1
         overlay.isHidden = false
         if overlay.superlayer !== hostLayer {
             hostLayer.addSublayer(overlay)
@@ -625,11 +761,38 @@ public final class LayoutMountView: NSView, MountHost {
         highlightLayer = overlay
     }
 
-    private func clearHighlight() {
+    private func clearHighlight(animated: Bool = false) {
         activeTapRegion = nil
-        if let overlay = highlightLayer {
+        activeHighlightFrames.removeAll(keepingCapacity: true)
+        guard let overlay = highlightLayer else { return }
+        highlightFadeGeneration &+= 1
+
+        if animated, !overlay.isHidden, overlay.superlayer === layer {
+            let generation = highlightFadeGeneration
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = overlay.opacity
+            fade.toValue = 0
+            fade.duration = 0.16
+            fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self, weak overlay] in
+                MainActor.assumeIsolated {
+                    guard let self, self.highlightFadeGeneration == generation else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlay?.removeFromSuperlayer()
+                    overlay?.opacity = 1
+                    CATransaction.commit()
+                }
+            }
+            overlay.opacity = 0
+            overlay.add(fade, forKey: "ViewCompose.HighlightFade")
+            CATransaction.commit()
+        } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            overlay.removeAllAnimations()
+            overlay.opacity = 1
             overlay.removeFromSuperlayer()
             CATransaction.commit()
         }
@@ -644,6 +807,9 @@ public final class LayoutMountView: NSView, MountHost {
             if let dynamic = sublayer as? any _DynamicColorLayer {
                 dynamic.applyDynamicColors(for: effectiveAppearance)
             }
+        }
+        if let active = activeTapRegion, let overlay = highlightLayer {
+            overlay.fillColor = resolveHighlightCGColor(for: active.spec)
         }
     }
 

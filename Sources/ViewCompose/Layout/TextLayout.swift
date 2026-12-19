@@ -209,6 +209,76 @@ public final class TextLayoutCache: @unchecked Sendable {
     }
 }
 
+func _resolveCTFont(
+    fontName: String?,
+    fontSize: CGFloat,
+    weight: FontWeight,
+    design: FontDesign
+) -> CTFont {
+    if let name = fontName {
+        return CTFontCreateWithName(name as CFString, fontSize, nil)
+    }
+    #if canImport(UIKit)
+    let uiWeight: UIFont.Weight = switch weight {
+    case .ultraLight: .ultraLight
+    case .thin: .thin
+    case .light: .light
+    case .regular: .regular
+    case .medium: .medium
+    case .semibold: .semibold
+    case .bold: .bold
+    case .heavy: .heavy
+    case .black: .black
+    }
+    let base = UIFont.systemFont(ofSize: fontSize, weight: uiWeight)
+    let uiDesign: UIFontDescriptor.SystemDesign = switch design {
+    case .default: .default
+    case .monospaced: .monospaced
+    case .rounded: .rounded
+    case .serif: .serif
+    }
+    if let designed = base.fontDescriptor.withDesign(uiDesign) {
+        return UIFont(descriptor: designed, size: fontSize) as CTFont
+    }
+    return base as CTFont
+    #elseif canImport(AppKit) && !targetEnvironment(macCatalyst)
+    let nsWeight: NSFont.Weight = switch weight {
+    case .ultraLight: .ultraLight
+    case .thin: .thin
+    case .light: .light
+    case .regular: .regular
+    case .medium: .medium
+    case .semibold: .semibold
+    case .bold: .bold
+    case .heavy: .heavy
+    case .black: .black
+    }
+    let base = NSFont.systemFont(ofSize: fontSize, weight: nsWeight)
+    let nsDesign: NSFontDescriptor.SystemDesign = switch design {
+    case .default: .default
+    case .monospaced: .monospaced
+    case .rounded: .rounded
+    case .serif: .serif
+    }
+    if let designed = base.fontDescriptor.withDesign(nsDesign),
+       let font = NSFont(descriptor: designed, size: fontSize)
+    {
+        return font as CTFont
+    }
+    return base as CTFont
+    #else
+    let base = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+        ?? CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
+    if weight == .regular { return base }
+    let traits: [CFString: Any] = [kCTFontWeightTrait: weight.ctWeight]
+    let descriptor = CTFontDescriptorCreateCopyWithAttributes(
+        CTFontCopyFontDescriptor(base),
+        [kCTFontTraitsAttribute: traits] as CFDictionary
+    )
+    return CTFontCreateWithFontDescriptor(descriptor, fontSize, nil)
+    #endif
+}
+
 // MARK: - CoreText 线程安全文本叶子节点
 
 public struct TextLayout: Layout, Sendable {
@@ -271,68 +341,7 @@ public struct TextLayout: Layout, Sendable {
     }
 
     private static func resolveCTFont(spec: TextSpec) -> CTFont {
-        if let name = spec.fontName {
-            return CTFontCreateWithName(name as CFString, spec.fontSize, nil)
-        }
-        #if canImport(UIKit)
-        let uiWeight: UIFont.Weight = switch spec.weight {
-        case .ultraLight: .ultraLight
-        case .thin: .thin
-        case .light: .light
-        case .regular: .regular
-        case .medium: .medium
-        case .semibold: .semibold
-        case .bold: .bold
-        case .heavy: .heavy
-        case .black: .black
-        }
-        let base = UIFont.systemFont(ofSize: spec.fontSize, weight: uiWeight)
-        let uiDesign: UIFontDescriptor.SystemDesign = switch spec.design {
-        case .default: .default
-        case .monospaced: .monospaced
-        case .rounded: .rounded
-        case .serif: .serif
-        }
-        if let designed = base.fontDescriptor.withDesign(uiDesign) {
-            return UIFont(descriptor: designed, size: spec.fontSize) as CTFont
-        }
-        return base as CTFont
-        #elseif canImport(AppKit) && !targetEnvironment(macCatalyst)
-        let nsWeight: NSFont.Weight = switch spec.weight {
-        case .ultraLight: .ultraLight
-        case .thin: .thin
-        case .light: .light
-        case .regular: .regular
-        case .medium: .medium
-        case .semibold: .semibold
-        case .bold: .bold
-        case .heavy: .heavy
-        case .black: .black
-        }
-        let base = NSFont.systemFont(ofSize: spec.fontSize, weight: nsWeight)
-        let nsDesign: NSFontDescriptor.SystemDesign = switch spec.design {
-        case .default: .default
-        case .monospaced: .monospaced
-        case .rounded: .rounded
-        case .serif: .serif
-        }
-        if let designed = base.fontDescriptor.withDesign(nsDesign),
-           let font = NSFont(descriptor: designed, size: spec.fontSize)
-        {
-            return font as CTFont
-        }
-        return base as CTFont
-        #else
-        let base = CTFontCreateUIFontForLanguage(.system, spec.fontSize, nil)
-            ?? CTFontCreateWithName("HelveticaNeue" as CFString, spec.fontSize, nil)
-        if spec.weight == .regular { return base }
-        let traits: [CFString: Any] = [kCTFontWeightTrait: spec.weight.ctWeight]
-        let descriptor = CTFontDescriptorCreateCopyWithAttributes(
-            CTFontCopyFontDescriptor(base),
-            [kCTFontTraitsAttribute: traits] as CFDictionary
-        )
-        return CTFontCreateWithFontDescriptor(descriptor, spec.fontSize, nil)
-        #endif
+        _resolveCTFont(fontName: spec.fontName, fontSize: spec.fontSize, weight: spec.weight, design: spec.design)
     }
 
     private static func measureCoreText(spec: TextSpec, maxWidth: CGFloat, maxHeight: CGFloat) -> TextLayoutArtifact {

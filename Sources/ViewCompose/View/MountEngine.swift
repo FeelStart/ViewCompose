@@ -100,6 +100,11 @@ public final class MountEngine {
     public var mountedCount: Int { mountedOrder.count }
     public var tapRegionCount: Int { tapRegions.count }
 
+    /// 按 `ViewID` 查询当前已挂载的原生视图或图层实例（供宿主级高亮联动等内部能力使用）。
+    func mountedObject(for id: ViewID) -> AnyObject? {
+        mountedByID[id]?.view
+    }
+
     /// 按宿主坐标系逆序命中测试（内层优先于外层），命中时执行对应 `.onTap` 回调并返回 `true`。
     @discardableResult
     public func dispatchTap(at point: CGPoint) -> Bool {
@@ -275,6 +280,7 @@ public final class LayoutMountView: UIView, MountHost {
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
     private var activeHighlightFrames: [CGRect] = []
+    private weak var activeHighlightReceiver: (any _HighlightStateReceiving)?
     private var highlightLayer: CAShapeLayer?
     private var highlightFadeGeneration: UInt64 = 0
 
@@ -403,6 +409,7 @@ public final class LayoutMountView: UIView, MountHost {
         CATransaction.setDisableActions(true)
         highlightLayer?.isHidden = !inside
         CATransaction.commit()
+        activeHighlightReceiver?.setActiveHighlight(token: inside ? region.spec.highlightToken : nil)
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -434,11 +441,7 @@ public final class LayoutMountView: UIView, MountHost {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        let overlay = highlightLayer ?? { () -> CAShapeLayer in
-            let l = CAShapeLayer()
-            l.zPosition = 10_000
-            return l
-        }()
+        let overlay = highlightLayer ?? CAShapeLayer()
         overlay.removeAllAnimations()
         overlay.frame = bounds
         let path = CGMutablePath()
@@ -452,15 +455,36 @@ public final class LayoutMountView: UIView, MountHost {
         overlay.fillColor = color.uiColor.resolvedColor(with: traitCollection).cgColor
         overlay.opacity = 1
         overlay.isHidden = false
-        if overlay.superlayer !== layer {
-            layer.addSublayer(overlay)
+
+        // 若关联到目标文本视图，将背景高亮放在文字图层正下方（不糊字，支持高饱和底色 + 白色按下字色）；
+        // 否则（如普通卡片 .onTap）浮在顶层。
+        let targetObj = region.spec.highlightTargetViewID.flatMap { engine.mountedObject(for: $0) }
+        if let targetView = targetObj as? UIView, targetView.layer.superlayer === layer {
+            overlay.zPosition = targetView.layer.zPosition
+            overlay.removeFromSuperlayer()
+            layer.insertSublayer(overlay, below: targetView.layer)
+        } else {
+            overlay.zPosition = 10_000
+            if overlay.superlayer !== layer {
+                layer.addSublayer(overlay)
+            }
         }
         highlightLayer = overlay
+
+        if let receiver = targetObj as? any _HighlightStateReceiving {
+            activeHighlightReceiver = receiver
+            receiver.setActiveHighlight(token: region.spec.highlightToken)
+        } else {
+            activeHighlightReceiver?.setActiveHighlight(token: nil)
+            activeHighlightReceiver = nil
+        }
     }
 
     private func clearHighlight(animated: Bool = false) {
         activeTapRegion = nil
         activeHighlightFrames.removeAll(keepingCapacity: true)
+        activeHighlightReceiver?.setActiveHighlight(token: nil)
+        activeHighlightReceiver = nil
         guard let overlay = highlightLayer else { return }
         highlightFadeGeneration &+= 1
 
@@ -602,6 +626,7 @@ public final class LayoutMountView: NSView, MountHost {
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
     private var activeHighlightFrames: [CGRect] = []
+    private weak var activeHighlightReceiver: (any _HighlightStateReceiving)?
     private var highlightLayer: CAShapeLayer?
     private var highlightFadeGeneration: UInt64 = 0
 
@@ -703,6 +728,7 @@ public final class LayoutMountView: NSView, MountHost {
         CATransaction.setDisableActions(true)
         highlightLayer?.isHidden = !inside
         CATransaction.commit()
+        activeHighlightReceiver?.setActiveHighlight(token: inside ? region.spec.highlightToken : nil)
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -738,11 +764,7 @@ public final class LayoutMountView: NSView, MountHost {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        let overlay = highlightLayer ?? { () -> CAShapeLayer in
-            let l = CAShapeLayer()
-            l.zPosition = 10_000
-            return l
-        }()
+        let overlay = highlightLayer ?? CAShapeLayer()
         overlay.removeAllAnimations()
         overlay.frame = bounds
         let path = CGMutablePath()
@@ -755,15 +777,34 @@ public final class LayoutMountView: NSView, MountHost {
         overlay.fillColor = resolveHighlightCGColor(for: region.spec)
         overlay.opacity = 1
         overlay.isHidden = false
-        if overlay.superlayer !== hostLayer {
-            hostLayer.addSublayer(overlay)
+
+        let targetObj = region.spec.highlightTargetViewID.flatMap { engine.mountedObject(for: $0) }
+        if let targetView = targetObj as? NSView, let targetLayer = targetView.layer, targetLayer.superlayer === hostLayer {
+            overlay.zPosition = targetLayer.zPosition
+            overlay.removeFromSuperlayer()
+            hostLayer.insertSublayer(overlay, below: targetLayer)
+        } else {
+            overlay.zPosition = 10_000
+            if overlay.superlayer !== hostLayer {
+                hostLayer.addSublayer(overlay)
+            }
         }
         highlightLayer = overlay
+
+        if let receiver = targetObj as? any _HighlightStateReceiving {
+            activeHighlightReceiver = receiver
+            receiver.setActiveHighlight(token: region.spec.highlightToken)
+        } else {
+            activeHighlightReceiver?.setActiveHighlight(token: nil)
+            activeHighlightReceiver = nil
+        }
     }
 
     private func clearHighlight(animated: Bool = false) {
         activeTapRegion = nil
         activeHighlightFrames.removeAll(keepingCapacity: true)
+        activeHighlightReceiver?.setActiveHighlight(token: nil)
+        activeHighlightReceiver = nil
         guard let overlay = highlightLayer else { return }
         highlightFadeGeneration &+= 1
 

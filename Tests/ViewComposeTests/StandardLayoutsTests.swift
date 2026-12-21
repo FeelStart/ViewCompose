@@ -279,3 +279,41 @@ private struct TaggedBox: Layout, Sendable {
     #expect(fixed.maxIntrinsicWidth() == 72)
     #expect(fixed.maxIntrinsicHeight() == 28)
 }
+
+@Test func frameModifierClampsBoundsAlignsChildAndExpandsMaxInfinity() {
+    let centered = TaggedBox(40, 20, id: "badge")
+        .frame(minWidth: 100, minHeight: 44, alignment: .center)
+        .layout(in: .atMost(width: 240))
+    #expect(centered.frame == CGRect(x: 0, y: 0, width: 100, height: 44))
+    #expect(centered.children[0].frame == CGRect(x: 30, y: 12, width: 40, height: 20))
+
+    let fullWidth = TaggedBox(50, 24, id: "title")
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .layout(in: .atMost(width: 300))
+    #expect(fullWidth.frame == CGRect(x: 0, y: 0, width: 300, height: 24))
+    #expect(fullWidth.children[0].frame == CGRect(x: 250, y: 0, width: 50, height: 24))
+
+    let clamped = TaggedBox(180, 24, id: "wide")
+        .frame(maxWidth: 120)
+        .layout(in: .atMost(width: 300))
+    #expect(clamped.frame == CGRect(x: 0, y: 0, width: 120, height: 24))
+}
+
+@Test func aspectRatioComputesProportionalSizeUnderWidthHeightAndBoundedConstraints() {
+    let banner = FlexibleSize()
+        .aspectRatio(16 / 9)
+        .layout(in: .fixed(width: 320))
+    #expect(banner.frame.width == 320)
+    #expect(abs(banner.frame.height - 180) < 0.01)
+
+    let portrait = FlexibleSize()
+        .aspectRatio(0.5)
+        .layout(in: .fixed(height: 200))
+    #expect(abs(portrait.frame.width - 100) < 0.01)
+    #expect(portrait.frame.height == 200)
+
+    let fitBox = FlexibleSize()
+        .aspectRatio(2.0, contentMode: .fit)
+        .layout(in: .atMost(width: 200, height: 150))
+    #expect(fitBox.frame == CGRect(x: 0, y: 0, width: 200, height: 100))
+}

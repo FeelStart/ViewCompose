@@ -97,6 +97,37 @@ extension Sized: View, _ViewLowering, _ExplicitViewID where Child: View {
     }
 }
 
+extension Frame: View, _ViewLowering, _ExplicitViewID where Child: View {
+    func _makeLayout(id: ViewID) -> any Layout {
+        Frame<_AnyLayoutBox>(
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            alignment: alignment,
+            child: _AnyLayoutBox(base: _lowerView(child, id: id))
+        )
+    }
+
+    func _resolveExplicitViewID(base: ViewID) -> ViewID? {
+        ViewCompose._resolveExplicitViewID(child, base: base)
+    }
+}
+
+extension AspectRatio: View, _ViewLowering, _ExplicitViewID where Child: View {
+    func _makeLayout(id: ViewID) -> any Layout {
+        AspectRatio<_AnyLayoutBox>(
+            ratio,
+            contentMode: contentMode,
+            child: _AnyLayoutBox(base: _lowerView(child, id: id))
+        )
+    }
+
+    func _resolveExplicitViewID(base: ViewID) -> ViewID? {
+        ViewCompose._resolveExplicitViewID(child, base: base)
+    }
+}
+
 extension Padding: View, _ViewLowering, _ExplicitViewID where Child: View {
     func _makeLayout(id: ViewID) -> any Layout {
         Padding<_AnyLayoutBox>(insets: insets, child: _AnyLayoutBox(base: _lowerView(child, id: id)))
@@ -352,7 +383,20 @@ private struct _ColorBoxLayout: Layout, Sendable {
 public struct Text: View, Sendable, _ViewLowering {
     public var spec: TextSpec
     public var color: ComposeColor
+    public var accessibilityLabel: String?
     public var cache: TextLayoutCache?
+
+    public init(
+        _ spec: TextSpec,
+        color: ComposeColor = .label,
+        accessibilityLabel: String? = nil,
+        cache: TextLayoutCache? = .shared
+    ) {
+        self.spec = spec
+        self.color = color
+        self.accessibilityLabel = accessibilityLabel
+        self.cache = cache
+    }
 
     public init(
         _ text: String,
@@ -362,8 +406,15 @@ public struct Text: View, Sendable, _ViewLowering {
         design: FontDesign = .default,
         alignment: TextAlignment = .leading,
         lineSpacing: CGFloat = 0,
+        minimumLineHeight: CGFloat? = nil,
+        letterSpacing: CGFloat = 0,
         maxLines: Int = 0,
+        truncationMode: TextTruncationMode = .tail,
+        truncationToken: String = "\u{2026}",
+        underline: Bool = false,
+        strikethrough: Bool = false,
         color: ComposeColor = .label,
+        accessibilityLabel: String? = nil,
         cache: TextLayoutCache? = .shared
     ) {
         self.spec = TextSpec(
@@ -374,20 +425,117 @@ public struct Text: View, Sendable, _ViewLowering {
             design: design,
             alignment: alignment,
             lineSpacing: lineSpacing,
-            maxLines: maxLines
+            minimumLineHeight: minimumLineHeight,
+            letterSpacing: letterSpacing,
+            maxLines: maxLines,
+            truncationMode: truncationMode,
+            truncationToken: truncationToken,
+            underline: underline,
+            strikethrough: strikethrough
         )
         self.color = color
+        self.accessibilityLabel = accessibilityLabel
         self.cache = cache
     }
 
+    // MARK: 链式样式修饰（零包装节点，直接返回更新后的值类型 Text）
+
+    public func font(
+        size: CGFloat? = nil,
+        weight: FontWeight? = nil,
+        design: FontDesign? = nil,
+        name: String? = nil
+    ) -> Text {
+        var copy = self
+        if let size { copy.spec.fontSize = size }
+        if let weight { copy.spec.weight = weight }
+        if let design { copy.spec.design = design }
+        if let name { copy.spec.fontName = name }
+        return copy
+    }
+
+    public func fontWeight(_ weight: FontWeight) -> Text {
+        var copy = self
+        copy.spec.weight = weight
+        return copy
+    }
+
+    public func foregroundColor(_ color: ComposeColor) -> Text {
+        var copy = self
+        copy.color = color
+        return copy
+    }
+
+    public func lineLimit(_ maxLines: Int?) -> Text {
+        var copy = self
+        copy.spec.maxLines = max(0, maxLines ?? 0)
+        return copy
+    }
+
+    public func lineSpacing(_ spacing: CGFloat) -> Text {
+        var copy = self
+        copy.spec.lineSpacing = spacing
+        return copy
+    }
+
+    public func minimumLineHeight(_ height: CGFloat?) -> Text {
+        var copy = self
+        copy.spec.minimumLineHeight = height.flatMap { $0 > 0 ? $0 : nil }
+        return copy
+    }
+
+    public func letterSpacing(_ spacing: CGFloat) -> Text {
+        var copy = self
+        copy.spec.letterSpacing = spacing
+        return copy
+    }
+
+    public func multilineTextAlignment(_ alignment: TextAlignment) -> Text {
+        var copy = self
+        copy.spec.alignment = alignment
+        return copy
+    }
+
+    public func truncationMode(_ mode: TextTruncationMode, token: String? = nil) -> Text {
+        var copy = self
+        copy.spec.truncationMode = mode
+        if let token { copy.spec.truncationToken = token }
+        return copy
+    }
+
+    public func underline(_ active: Bool = true) -> Text {
+        var copy = self
+        copy.spec.underline = active
+        return copy
+    }
+
+    public func strikethrough(_ active: Bool = true) -> Text {
+        var copy = self
+        copy.spec.strikethrough = active
+        return copy
+    }
+
+    public func accessibilityLabel(_ label: String?) -> Text {
+        var copy = self
+        copy.accessibilityLabel = label
+        return copy
+    }
+
     func _makeLayout(id: ViewID) -> any Layout {
-        _TextMountedLayout(id: id, spec: spec, color: color, cache: cache)
+        _TextMountedLayout(
+            id: id,
+            spec: spec,
+            color: color,
+            accessibilityLabel: accessibilityLabel,
+            cache: cache
+        )
     }
 }
 
 private struct _TextStateKey: Hashable, Sendable {
     let spec: TextSpec
     let color: ComposeColor
+    let accessibilityLabel: String?
     let width: CGFloat
     let height: CGFloat
 }
@@ -396,20 +544,36 @@ private struct _TextMountedLayout: Layout, Sendable {
     let id: ViewID
     let spec: TextSpec
     let color: ComposeColor
+    let accessibilityLabel: String?
     let cache: TextLayoutCache?
 
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         var r = TextLayout(spec, cache: cache).layout(in: constraints)
         let artifact = r.payload
         let color = self.color
-        let stateKey = AnyHashableSendable(_TextStateKey(spec: spec, color: color, width: r.frame.width, height: r.frame.height))
+        let accessibilityLabel = self.accessibilityLabel
+        let stateKey = AnyHashableSendable(_TextStateKey(
+            spec: spec,
+            color: color,
+            accessibilityLabel: accessibilityLabel,
+            width: r.frame.width,
+            height: r.frame.height
+        ))
         r.payload = MountSpec(
             id: id,
             reuseID: "ViewCompose.Text",
             stateKey: stateKey,
             make: { _makeCoreTextView() },
             update: { view, artifact in
-                _updateCoreTextView(view, artifact: artifact as? TextLayoutArtifact, color: color)
+                _updateCoreTextView(
+                    view,
+                    artifact: artifact as? TextLayoutArtifact,
+                    color: color,
+                    accessibilityLabel: accessibilityLabel
+                )
+            },
+            onRecycle: { view in
+                _recycleCoreTextView(view)
             },
             artifact: artifact
         )
@@ -424,6 +588,8 @@ public struct RichText: View, Sendable, _ViewLowering {
     public var cache: RichTextLayoutCache?
     /// 统一覆盖全部链接的按下背景高亮色；`nil` 时使用各 `TextSpan` 自身的 `highlightColor`（或链接色派生高亮）。
     public var linkHighlightColor: ComposeColor?
+    /// 统一覆盖全部链接的按下文字颜色；`nil` 时仅对单独设置了 `highlightedTextColor` 的片段触发按需重绘。
+    public var linkHighlightedTextColor: ComposeColor?
     /// 链接按下高亮圆角半径（默认 4pt）。
     public var linkHighlightCornerRadius: CGFloat
     /// 链接按下高亮向外扩展边距（默认左右 2pt、上下 1pt，避免贴死文字边缘）。
@@ -434,6 +600,7 @@ public struct RichText: View, Sendable, _ViewLowering {
         _ spec: RichTextSpec,
         cache: RichTextLayoutCache? = .shared,
         linkHighlightColor: ComposeColor? = nil,
+        linkHighlightedTextColor: ComposeColor? = nil,
         linkHighlightCornerRadius: CGFloat = 4,
         linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
         onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil
@@ -441,6 +608,7 @@ public struct RichText: View, Sendable, _ViewLowering {
         self.spec = spec
         self.cache = cache
         self.linkHighlightColor = linkHighlightColor
+        self.linkHighlightedTextColor = linkHighlightedTextColor
         self.linkHighlightCornerRadius = linkHighlightCornerRadius
         self.linkHighlightOutsets = linkHighlightOutsets
         self.onLinkTap = onLinkTap
@@ -455,9 +623,14 @@ public struct RichText: View, Sendable, _ViewLowering {
         defaultColor: ComposeColor = .label,
         alignment: TextAlignment = .leading,
         lineSpacing: CGFloat = 0,
+        minimumLineHeight: CGFloat? = nil,
+        letterSpacing: CGFloat = 0,
         maxLines: Int = 0,
+        truncationMode: TextTruncationMode = .tail,
+        truncationToken: String = "\u{2026}",
         cache: RichTextLayoutCache? = .shared,
         linkHighlightColor: ComposeColor? = nil,
+        linkHighlightedTextColor: ComposeColor? = nil,
         linkHighlightCornerRadius: CGFloat = 4,
         linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
         onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil
@@ -471,10 +644,15 @@ public struct RichText: View, Sendable, _ViewLowering {
             defaultColor: defaultColor,
             alignment: alignment,
             lineSpacing: lineSpacing,
-            maxLines: maxLines
+            minimumLineHeight: minimumLineHeight,
+            letterSpacing: letterSpacing,
+            maxLines: maxLines,
+            truncationMode: truncationMode,
+            truncationToken: truncationToken
         )
         self.cache = cache
         self.linkHighlightColor = linkHighlightColor
+        self.linkHighlightedTextColor = linkHighlightedTextColor
         self.linkHighlightCornerRadius = linkHighlightCornerRadius
         self.linkHighlightOutsets = linkHighlightOutsets
         self.onLinkTap = onLinkTap
@@ -488,9 +666,14 @@ public struct RichText: View, Sendable, _ViewLowering {
         defaultColor: ComposeColor = .label,
         alignment: TextAlignment = .leading,
         lineSpacing: CGFloat = 0,
+        minimumLineHeight: CGFloat? = nil,
+        letterSpacing: CGFloat = 0,
         maxLines: Int = 0,
+        truncationMode: TextTruncationMode = .tail,
+        truncationToken: String = "\u{2026}",
         cache: RichTextLayoutCache? = .shared,
         linkHighlightColor: ComposeColor? = nil,
+        linkHighlightedTextColor: ComposeColor? = nil,
         linkHighlightCornerRadius: CGFloat = 4,
         linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
         onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil,
@@ -505,13 +688,71 @@ public struct RichText: View, Sendable, _ViewLowering {
             defaultColor: defaultColor,
             alignment: alignment,
             lineSpacing: lineSpacing,
+            minimumLineHeight: minimumLineHeight,
+            letterSpacing: letterSpacing,
             maxLines: maxLines,
+            truncationMode: truncationMode,
+            truncationToken: truncationToken,
             cache: cache,
             linkHighlightColor: linkHighlightColor,
+            linkHighlightedTextColor: linkHighlightedTextColor,
             linkHighlightCornerRadius: linkHighlightCornerRadius,
             linkHighlightOutsets: linkHighlightOutsets,
             onLinkTap: onLinkTap
         )
+    }
+
+    // MARK: 链式样式修饰（零包装节点，直接返回更新后的值类型 RichText）
+
+    public func lineLimit(_ maxLines: Int?) -> RichText {
+        var copy = self
+        copy.spec.maxLines = max(0, maxLines ?? 0)
+        return copy
+    }
+
+    public func lineSpacing(_ spacing: CGFloat) -> RichText {
+        var copy = self
+        copy.spec.lineSpacing = spacing
+        return copy
+    }
+
+    public func minimumLineHeight(_ height: CGFloat?) -> RichText {
+        var copy = self
+        copy.spec.minimumLineHeight = height.flatMap { $0 > 0 ? $0 : nil }
+        return copy
+    }
+
+    public func letterSpacing(_ spacing: CGFloat) -> RichText {
+        var copy = self
+        copy.spec.letterSpacing = spacing
+        return copy
+    }
+
+    public func multilineTextAlignment(_ alignment: TextAlignment) -> RichText {
+        var copy = self
+        copy.spec.alignment = alignment
+        return copy
+    }
+
+    public func truncationMode(_ mode: TextTruncationMode, token: String? = nil) -> RichText {
+        var copy = self
+        copy.spec.truncationMode = mode
+        if let token { copy.spec.truncationToken = token }
+        return copy
+    }
+
+    public func linkHighlight(
+        color: ComposeColor? = nil,
+        textColor: ComposeColor? = nil,
+        cornerRadius: CGFloat? = nil,
+        outsets: EdgeInsets? = nil
+    ) -> RichText {
+        var copy = self
+        if let color { copy.linkHighlightColor = color }
+        if let textColor { copy.linkHighlightedTextColor = textColor }
+        if let cornerRadius { copy.linkHighlightCornerRadius = cornerRadius }
+        if let outsets { copy.linkHighlightOutsets = outsets }
+        return copy
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
@@ -520,6 +761,7 @@ public struct RichText: View, Sendable, _ViewLowering {
             spec: spec,
             cache: cache,
             linkHighlightColor: linkHighlightColor,
+            linkHighlightedTextColor: linkHighlightedTextColor,
             linkHighlightCornerRadius: linkHighlightCornerRadius,
             linkHighlightOutsets: linkHighlightOutsets,
             onLinkTap: onLinkTap
@@ -529,6 +771,7 @@ public struct RichText: View, Sendable, _ViewLowering {
 
 private struct _RichTextStateKey: Hashable, Sendable {
     let spec: RichTextSpec
+    let linkHighlightedTextColor: ComposeColor?
     let width: CGFloat
     let height: CGFloat
 }
@@ -538,6 +781,7 @@ private struct _RichTextMountedLayout: Layout, Sendable {
     let spec: RichTextSpec
     let cache: RichTextLayoutCache?
     let linkHighlightColor: ComposeColor?
+    let linkHighlightedTextColor: ComposeColor?
     let linkHighlightCornerRadius: CGFloat
     let linkHighlightOutsets: EdgeInsets
     let onLinkTap: (@MainActor @Sendable (String) -> Void)?
@@ -545,14 +789,27 @@ private struct _RichTextMountedLayout: Layout, Sendable {
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         let r = RichTextLayout(spec, cache: cache).layout(in: constraints)
         let artifact = r.payload as? RichTextLayoutArtifact
-        let stateKey = AnyHashableSendable(_RichTextStateKey(spec: spec, width: r.frame.width, height: r.frame.height))
+        let highlightTextOverride = self.linkHighlightedTextColor
+        let stateKey = AnyHashableSendable(_RichTextStateKey(
+            spec: spec,
+            linkHighlightedTextColor: highlightTextOverride,
+            width: r.frame.width,
+            height: r.frame.height
+        ))
         let mountSpec = MountSpec(
             id: id,
             reuseID: "ViewCompose.RichText",
             stateKey: stateKey,
             make: { _makeRichTextView() },
             update: { view, artifact in
-                _updateRichTextView(view, artifact: artifact as? RichTextLayoutArtifact)
+                _updateRichTextView(
+                    view,
+                    artifact: artifact as? RichTextLayoutArtifact,
+                    highlightedTextColorOverride: highlightTextOverride
+                )
+            },
+            onRecycle: { view in
+                _recycleRichTextView(view)
             },
             artifact: artifact
         )
@@ -573,6 +830,8 @@ private struct _RichTextMountedLayout: Layout, Sendable {
                     highlightGroupID: groupID,
                     highlightColor: resolvedHighlightColor,
                     highlightOutsets: linkHighlightOutsets,
+                    highlightTargetViewID: id,
+                    highlightToken: AnyHashableSendable(item.target.spanIndex),
                     action: { onLinkTap(targetLink) }
                 )
                 linkChildren.append(LayoutResult(frame: item.rect, payload: tapSpec))
@@ -584,11 +843,90 @@ private struct _RichTextMountedLayout: Layout, Sendable {
 }
 #endif
 
-// MARK: - 4.2 内置图像原语：Image（支持 SF Symbols 与资源名，Sendable + 自动复用 + 无障碍）
+// MARK: - 4.2 内置分割线原语：Divider（纯 CALayer、自动 1px 像素对齐、支持横/纵方向）
+
+public enum DividerAxis: Hashable, Sendable {
+    case horizontal
+    case vertical
+}
+
+/// 轻量级分割线（走纯 `CALayer` 挂载，零 `UIView` 开销；`thickness == nil` 时按当前 `LayoutEnvironment.displayScale` 自动取 1 物理像素）。
+public struct Divider: View, Sendable, _ViewLowering {
+    public var axis: DividerAxis
+    public var color: ComposeColor
+    /// 线宽（pt）；`nil` 时按 `1 / LayoutEnvironment.current.displayScale` 自动像素对齐。
+    public var thickness: CGFloat?
+
+    public init(
+        axis: DividerAxis = .horizontal,
+        color: ComposeColor = .separator,
+        thickness: CGFloat? = nil
+    ) {
+        self.axis = axis
+        self.color = color
+        self.thickness = thickness
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        _DividerLayout(id: id, axis: axis, color: color, thickness: thickness)
+    }
+}
+
+private struct _DividerLayout: Layout, Sendable {
+    let id: ViewID
+    let axis: DividerAxis
+    let color: ComposeColor
+    let thickness: CGFloat?
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        let scale = max(1, LayoutEnvironment.current.displayScale)
+        let lineThickness = thickness ?? (1 / scale)
+        let size: CGSize
+        switch axis {
+        case .horizontal:
+            let w = constraints.minWidth > 0 ? constraints.minWidth : (constraints.maxWidth.isFinite ? constraints.maxWidth : 0)
+            size = constraints.constrain(CGSize(width: w, height: lineThickness))
+        case .vertical:
+            let h = constraints.minHeight > 0 ? constraints.minHeight : (constraints.maxHeight.isFinite ? constraints.maxHeight : 0)
+            size = constraints.constrain(CGSize(width: lineThickness, height: h))
+        }
+        return LayoutResult(
+            frame: CGRect(origin: .zero, size: size),
+            payload: _makeStyledBoxSpec(id: id, style: LayerStyle(fillColor: color))
+        )
+    }
+}
+
+// MARK: - 4.3 内置图像原语：Image（支持 SF Symbols / 资源名 / CGImage，支持圆角裁剪、Sendable + 自动复用 + 无障碍）
+
+/// 线程安全的内存位图包装（以 `ObjectIdentifier` 与缩放比例作为等价/哈希键，零额外像素拷贝）。
+public struct ComposeCGImage: Hashable, @unchecked Sendable {
+    public let cgImage: CGImage
+    public let scale: CGFloat
+
+    public init(_ cgImage: CGImage, scale: CGFloat = 1) {
+        self.cgImage = cgImage
+        self.scale = max(1, scale)
+    }
+
+    public var pointSize: CGSize {
+        CGSize(width: CGFloat(cgImage.width) / scale, height: CGFloat(cgImage.height) / scale)
+    }
+
+    public static func == (lhs: ComposeCGImage, rhs: ComposeCGImage) -> Bool {
+        ObjectIdentifier(lhs.cgImage) == ObjectIdentifier(rhs.cgImage) && lhs.scale == rhs.scale
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(cgImage))
+        hasher.combine(scale)
+    }
+}
 
 public enum ImageSource: Hashable, Sendable {
     case system(name: String, pointSize: CGFloat = 17, weight: FontWeight = .regular)
     case named(String)
+    case cgImage(ComposeCGImage)
 }
 
 public enum ImageContentMode: Hashable, Sendable {
@@ -597,11 +935,16 @@ public enum ImageContentMode: Hashable, Sendable {
     case center
 }
 
-public struct Image: View, Sendable, _ViewLowering {
+public struct Image: View, Sendable, _ViewLowering, _CornerRadiusProviding {
     public var source: ImageSource
     public var tintColor: ComposeColor?
     public var contentMode: ImageContentMode
+    public var cornerRadius: CGFloat
+    public var borderColor: ComposeColor?
+    public var borderWidth: CGFloat
     public var accessibilityLabel: String?
+
+    var _resolvedCornerRadius: CGFloat { cornerRadius }
 
     public init(
         systemName: String,
@@ -609,11 +952,17 @@ public struct Image: View, Sendable, _ViewLowering {
         weight: FontWeight = .regular,
         tint: ComposeColor? = nil,
         contentMode: ImageContentMode = .scaleAspectFit,
+        cornerRadius: CGFloat = 0,
+        border: ComposeColor? = nil,
+        borderWidth: CGFloat = 1,
         accessibilityLabel: String? = nil
     ) {
         self.source = .system(name: systemName, pointSize: pointSize, weight: weight)
         self.tintColor = tint
         self.contentMode = contentMode
+        self.cornerRadius = max(0, cornerRadius)
+        self.borderColor = border
+        self.borderWidth = borderWidth
         self.accessibilityLabel = accessibilityLabel
     }
 
@@ -621,31 +970,96 @@ public struct Image: View, Sendable, _ViewLowering {
         named name: String,
         tint: ComposeColor? = nil,
         contentMode: ImageContentMode = .scaleAspectFit,
+        cornerRadius: CGFloat = 0,
+        border: ComposeColor? = nil,
+        borderWidth: CGFloat = 1,
         accessibilityLabel: String? = nil
     ) {
         self.source = .named(name)
         self.tintColor = tint
         self.contentMode = contentMode
+        self.cornerRadius = max(0, cornerRadius)
+        self.borderColor = border
+        self.borderWidth = borderWidth
         self.accessibilityLabel = accessibilityLabel
     }
 
+    public init(
+        cgImage: CGImage,
+        scale: CGFloat = 1,
+        tint: ComposeColor? = nil,
+        contentMode: ImageContentMode = .scaleAspectFit,
+        cornerRadius: CGFloat = 0,
+        border: ComposeColor? = nil,
+        borderWidth: CGFloat = 1,
+        accessibilityLabel: String? = nil
+    ) {
+        self.source = .cgImage(ComposeCGImage(cgImage, scale: scale))
+        self.tintColor = tint
+        self.contentMode = contentMode
+        self.cornerRadius = max(0, cornerRadius)
+        self.borderColor = border
+        self.borderWidth = borderWidth
+        self.accessibilityLabel = accessibilityLabel
+    }
+
+    // MARK: 链式样式修饰（零包装节点）
+
+    public func tint(_ color: ComposeColor?) -> Image {
+        var copy = self
+        copy.tintColor = color
+        return copy
+    }
+
+    public func contentMode(_ mode: ImageContentMode) -> Image {
+        var copy = self
+        copy.contentMode = mode
+        return copy
+    }
+
+    public func cornerRadius(_ radius: CGFloat, border: ComposeColor? = nil, borderWidth: CGFloat = 1) -> Image {
+        var copy = self
+        copy.cornerRadius = max(0, radius)
+        if let border {
+            copy.borderColor = border
+            copy.borderWidth = borderWidth
+        }
+        return copy
+    }
+
+    public func accessibilityLabel(_ label: String?) -> Image {
+        var copy = self
+        copy.accessibilityLabel = label
+        return copy
+    }
+
     func _makeLayout(id: ViewID) -> any Layout {
-        let defaultSide: CGFloat = switch source {
-        case .system(_, let pointSize, _): ceil(pointSize * 1.35)
-        case .named: 24
+        let defaultSize: CGSize = switch source {
+        case .system(_, let pointSize, _):
+            CGSize(width: ceil(pointSize * 1.35), height: ceil(pointSize * 1.35))
+        case .named:
+            CGSize(width: 24, height: 24)
+        case .cgImage(let img):
+            img.pointSize
         }
         let source = self.source
         let tintColor = self.tintColor
         let contentMode = self.contentMode
+        let cornerRadius = self.cornerRadius
+        let borderColor = self.borderColor
+        let borderWidth = self.borderWidth
         let accessibilityLabel = self.accessibilityLabel
         let stateKey = AnyHashableSendable(_ImageStateKey(
             source: source,
             tintColor: tintColor,
             contentMode: contentMode,
+            cornerRadius: cornerRadius,
+            borderColor: borderColor,
+            borderWidth: borderWidth,
             accessibilityLabel: accessibilityLabel
         ))
         let leaf = MountLeaf(
-            measure: _ImageMeasure(defaultSize: CGSize(width: defaultSide, height: defaultSide)),
+            measure: _ImageMeasure(defaultSize: defaultSize),
             reuseID: "ViewCompose.Image",
             stateKey: stateKey,
             make: { _makeImageView() },
@@ -655,8 +1069,14 @@ public struct Image: View, Sendable, _ViewLowering {
                     source: source,
                     tintColor: tintColor,
                     contentMode: contentMode,
+                    cornerRadius: cornerRadius,
+                    borderColor: borderColor,
+                    borderWidth: borderWidth,
                     accessibilityLabel: accessibilityLabel
                 )
+            },
+            onRecycle: { view in
+                _recycleImageView(view)
             }
         )
         return leaf._makeLayout(id: id)
@@ -667,6 +1087,9 @@ private struct _ImageStateKey: Hashable, Sendable {
     let source: ImageSource
     let tintColor: ComposeColor?
     let contentMode: ImageContentMode
+    let cornerRadius: CGFloat
+    let borderColor: ComposeColor?
+    let borderWidth: CGFloat
     let accessibilityLabel: String?
 }
 
@@ -721,6 +1144,137 @@ public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID 
 
 extension TappableView: Sendable where Content: Sendable {}
 
+// MARK: - 4.6 轻量级声明式按钮：Button（纯 Sendable 组合原语，零额外 UIButton，走宿主统一 Hit-Test 与 CALayer 装饰）
+
+public enum ButtonStyle: Hashable, Sendable {
+    case plain
+    case tinted(ComposeColor = 0x2563EB)
+    case filled(ComposeColor = 0x2563EB, foreground: ComposeColor = 0xFFFFFF)
+    case bordered(ComposeColor = .separator, fill: ComposeColor = .systemBackground)
+}
+
+/// 声明式按钮原语：底层复用 `BackgroundView`（纯 `CALayer`）与 `.onTap`（宿主统一命中），支持自定义内容与快捷文字构造。
+public struct Button<Label: View>: View {
+    public var style: ButtonStyle
+    public var cornerRadius: CGFloat
+    public var padding: EdgeInsets
+    public var highlightColor: ComposeColor?
+    public var accessibilityLabel: String?
+    public var isEnabled: Bool
+    public var action: @MainActor @Sendable () -> Void
+    public var label: Label
+
+    public init(
+        style: ButtonStyle = .plain,
+        cornerRadius: CGFloat = 10,
+        padding: EdgeInsets = EdgeInsets(horizontal: 12, vertical: 8),
+        highlightColor: ComposeColor? = nil,
+        accessibilityLabel: String? = nil,
+        isEnabled: Bool = true,
+        action: @escaping @MainActor @Sendable () -> Void,
+        @ViewBuilder label: () -> Label
+    ) {
+        self.style = style
+        self.cornerRadius = max(0, cornerRadius)
+        self.padding = padding
+        self.highlightColor = highlightColor
+        self.accessibilityLabel = accessibilityLabel
+        self.isEnabled = isEnabled
+        self.action = action
+        self.label = label()
+    }
+
+    public var body: some View {
+        let baseContent = label.padding(padding)
+        let styled = styledContent(baseContent)
+        if isEnabled {
+            styled.onTap(
+                cornerRadius: cornerRadius,
+                highlightColor: resolvedHighlightColor,
+                accessibilityLabel: accessibilityLabel,
+                action
+            )
+        } else {
+            styled
+        }
+    }
+
+    private var resolvedHighlightColor: ComposeColor? {
+        if let highlightColor { return highlightColor }
+        switch style {
+        case .plain:
+            return nil
+        case .tinted(let accent):
+            return accent.opacity(0.22)
+        case .filled:
+            return ComposeColor.rgba(0, 0, 0, 0.18)
+        case .bordered:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func styledContent<V: View>(_ content: V) -> some View {
+        switch style {
+        case .plain:
+            content
+        case .tinted(let accent):
+            content.background(accent.opacity(isEnabled ? 0.14 : 0.06), cornerRadius: cornerRadius)
+        case .filled(let fill, _):
+            content.background(isEnabled ? fill : fill.opacity(0.45), cornerRadius: cornerRadius)
+        case .bordered(let border, let fill):
+            content.background(
+                fill,
+                cornerRadius: cornerRadius,
+                border: border,
+                alpha: isEnabled ? 1 : 0.5
+            )
+        }
+    }
+}
+
+extension Button: Sendable where Label: Sendable {}
+
+#if canImport(CoreText)
+public extension Button where Label == Text {
+    init(
+        _ title: String,
+        fontSize: CGFloat = 14,
+        weight: FontWeight = .semibold,
+        foregroundColor: ComposeColor? = nil,
+        style: ButtonStyle = .filled(),
+        cornerRadius: CGFloat = 10,
+        padding: EdgeInsets = EdgeInsets(horizontal: 14, vertical: 8),
+        highlightColor: ComposeColor? = nil,
+        accessibilityLabel: String? = nil,
+        isEnabled: Bool = true,
+        action: @escaping @MainActor @Sendable () -> Void
+    ) {
+        let resolvedForeground: ComposeColor = {
+            if let foregroundColor { return foregroundColor }
+            switch style {
+            case .plain: return 0x2563EB
+            case .tinted(let accent): return accent
+            case .filled(_, let fg): return fg
+            case .bordered: return .label
+            }
+        }()
+        let finalForeground = isEnabled ? resolvedForeground : resolvedForeground.opacity(0.55)
+        self.init(
+            style: style,
+            cornerRadius: cornerRadius,
+            padding: padding,
+            highlightColor: highlightColor,
+            accessibilityLabel: accessibilityLabel ?? title,
+            isEnabled: isEnabled,
+            action: action
+        ) {
+            Text(title, fontSize: fontSize, weight: weight, maxLines: 1, color: finalForeground)
+        }
+    }
+}
+#endif
+
 private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
     let id: ViewID
     let child: any Layout
@@ -758,12 +1312,41 @@ public extension View {
         Padding(inset, child: self)
     }
 
+    func padding(horizontal: CGFloat = 0, vertical: CGFloat = 0) -> Padding<Self> {
+        Padding(insets: EdgeInsets(horizontal: horizontal, vertical: vertical), child: self)
+    }
+
+    func padding(top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0) -> Padding<Self> {
+        Padding(insets: EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing), child: self)
+    }
+
     func padding(_ insets: EdgeInsets) -> Padding<Self> {
         Padding(insets: insets, child: self)
     }
 
     func size(width: CGFloat? = nil, height: CGFloat? = nil) -> Sized<Self> {
         Sized(width: width, height: height, child: self)
+    }
+
+    func frame(
+        minWidth: CGFloat? = nil,
+        maxWidth: CGFloat? = nil,
+        minHeight: CGFloat? = nil,
+        maxHeight: CGFloat? = nil,
+        alignment: Alignment = .center
+    ) -> Frame<Self> {
+        Frame(
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            alignment: alignment,
+            child: self
+        )
+    }
+
+    func aspectRatio(_ ratio: CGFloat, contentMode: AspectRatioContentMode = .fit) -> AspectRatio<Self> {
+        AspectRatio(ratio, contentMode: contentMode, child: self)
     }
 
     func weight(_ value: CGFloat) -> Weight<Self> {
@@ -823,10 +1406,13 @@ import UIKit
 private final class _CoreTextDisplayView: UIView {
     var artifact: TextLayoutArtifact? {
         didSet {
-            let text = artifact?.text ?? ""
-            isAccessibilityElement = !text.isEmpty
-            accessibilityLabel = text.isEmpty ? nil : text
+            syncAccessibility()
             setNeedsDisplay()
+        }
+    }
+    var customAccessibilityLabel: String? {
+        didSet {
+            syncAccessibility()
         }
     }
     var textColor: UIColor = .label { didSet { setNeedsDisplay() } }
@@ -844,6 +1430,13 @@ private final class _CoreTextDisplayView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func syncAccessibility() {
+        let resolvedLabel = customAccessibilityLabel ?? artifact?.text
+        let hasLabel = !(resolvedLabel?.isEmpty ?? true)
+        isAccessibilityElement = hasLabel
+        accessibilityLabel = hasLabel ? resolvedLabel : nil
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let artifact else { return }
         let resolved = textColor.resolvedColor(with: traitCollection).cgColor
@@ -852,15 +1445,18 @@ private final class _CoreTextDisplayView: UIView {
 }
 
 @MainActor
-private final class _RichTextDisplayView: UIView {
+private final class _RichTextDisplayView: UIView, _HighlightStateReceiving {
     var artifact: RichTextLayoutArtifact? {
         didSet {
+            highlightedSpanIndex = nil
             let text = artifact?.text ?? ""
             isAccessibilityElement = !text.isEmpty
             accessibilityLabel = text.isEmpty ? nil : text
             setNeedsDisplay()
         }
     }
+    var highlightedTextColorOverride: ComposeColor?
+    private var highlightedSpanIndex: Int?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -875,10 +1471,35 @@ private final class _RichTextDisplayView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func setActiveHighlight(token: AnyHashableSendable?) {
+        let nextIndex = token?.base as? Int
+        if let nextIndex {
+            // 仅当该片段存在按下变字色需求时才触发重绘，否则保持零重绘快路径
+            let needsColorChange = highlightedTextColorOverride != nil
+                || (artifact?.hasHighlightedTextColor(forSpanIndex: nextIndex) ?? false)
+            guard needsColorChange else {
+                if highlightedSpanIndex != nil {
+                    highlightedSpanIndex = nil
+                    setNeedsDisplay()
+                }
+                return
+            }
+        }
+        guard highlightedSpanIndex != nextIndex else { return }
+        highlightedSpanIndex = nextIndex
+        setNeedsDisplay()
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let artifact else { return }
         let traits = traitCollection
-        artifact.draw(in: bounds, context: ctx, flipped: true) { color in
+        artifact.draw(
+            in: bounds,
+            context: ctx,
+            flipped: true,
+            highlightedSpanIndex: highlightedSpanIndex,
+            highlightedTextColorOverride: highlightedTextColorOverride
+        ) { color in
             color.uiColor.resolvedColor(with: traits).cgColor
         }
     }
@@ -934,10 +1555,23 @@ private func _makeCoreTextView() -> AnyObject {
 }
 
 @MainActor
-private func _updateCoreTextView(_ obj: AnyObject, artifact: TextLayoutArtifact?, color: ComposeColor) {
+private func _updateCoreTextView(
+    _ obj: AnyObject,
+    artifact: TextLayoutArtifact?,
+    color: ComposeColor,
+    accessibilityLabel: String?
+) {
     guard let v = obj as? _CoreTextDisplayView else { return }
+    v.customAccessibilityLabel = accessibilityLabel
     v.artifact = artifact
     v.textColor = color.uiColor
+}
+
+@MainActor
+private func _recycleCoreTextView(_ obj: AnyObject) {
+    guard let v = obj as? _CoreTextDisplayView else { return }
+    v.customAccessibilityLabel = nil
+    v.artifact = nil
 }
 
 @MainActor
@@ -946,17 +1580,49 @@ private func _makeRichTextView() -> AnyObject {
 }
 
 @MainActor
-private func _updateRichTextView(_ obj: AnyObject, artifact: RichTextLayoutArtifact?) {
+private func _updateRichTextView(
+    _ obj: AnyObject,
+    artifact: RichTextLayoutArtifact?,
+    highlightedTextColorOverride: ComposeColor?
+) {
     guard let v = obj as? _RichTextDisplayView else { return }
+    v.highlightedTextColorOverride = highlightedTextColorOverride
     v.artifact = artifact
 }
 
 @MainActor
+private func _recycleRichTextView(_ obj: AnyObject) {
+    guard let v = obj as? _RichTextDisplayView else { return }
+    v.highlightedTextColorOverride = nil
+    v.setActiveHighlight(token: nil)
+    v.artifact = nil
+}
+
+@MainActor
+private final class _ComposeImageView: UIImageView {
+    var borderUIColor: UIColor?
+    var borderWidthValue: CGFloat = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.applyDynamicBorderColor()
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyDynamicBorderColor() {
+        layer.borderColor = borderUIColor?.resolvedColor(with: traitCollection).cgColor
+        layer.borderWidth = borderUIColor != nil ? borderWidthValue : 0
+    }
+}
+
+@MainActor
 private func _makeImageView() -> AnyObject {
-    let iv = UIImageView()
-    iv.isUserInteractionEnabled = false
-    iv.clipsToBounds = true
-    return iv
+    _ComposeImageView(frame: .zero)
 }
 
 @MainActor
@@ -965,9 +1631,12 @@ private func _updateImageView(
     source: ImageSource,
     tintColor: ComposeColor?,
     contentMode: ImageContentMode,
+    cornerRadius: CGFloat,
+    borderColor: ComposeColor?,
+    borderWidth: CGFloat,
     accessibilityLabel: String?
 ) {
-    guard let iv = obj as? UIImageView else { return }
+    guard let iv = obj as? _ComposeImageView else { return }
     switch source {
     case .system(let name, let pointSize, let weight):
         let symWeight: UIImage.SymbolWeight = switch weight {
@@ -987,6 +1656,9 @@ private func _updateImageView(
     case .named(let name):
         let img = UIImage(named: name)
         iv.image = tintColor != nil ? img?.withRenderingMode(.alwaysTemplate) : img
+    case .cgImage(let boxed):
+        let img = UIImage(cgImage: boxed.cgImage, scale: boxed.scale, orientation: .up)
+        iv.image = tintColor != nil ? img.withRenderingMode(.alwaysTemplate) : img
     }
     iv.tintColor = tintColor?.uiColor
     iv.contentMode = switch contentMode {
@@ -994,9 +1666,23 @@ private func _updateImageView(
     case .scaleAspectFill: .scaleAspectFill
     case .center: .center
     }
+    iv.layer.cornerRadius = cornerRadius
+    iv.clipsToBounds = true
+    iv.borderUIColor = borderColor?.uiColor
+    iv.borderWidthValue = borderWidth
+    iv.applyDynamicBorderColor()
     iv.isAccessibilityElement = accessibilityLabel != nil
     iv.accessibilityLabel = accessibilityLabel
     iv.accessibilityTraits = .image
+}
+
+@MainActor
+private func _recycleImageView(_ obj: AnyObject) {
+    guard let iv = obj as? _ComposeImageView else { return }
+    iv.image = nil
+    iv.borderUIColor = nil
+    iv.layer.borderWidth = 0
+    iv.layer.cornerRadius = 0
 }
 
 /// 泛型 UIKit 视图叶子：接入任意存量/自定义 `UIView`，享受 `ViewReusePool` 自动复用、`stateKey` 跳过更新与 `onRecycle` 生命周期清理。
@@ -1100,10 +1786,13 @@ import AppKit
 private final class _CoreTextDisplayView: NSView {
     var artifact: TextLayoutArtifact? {
         didSet {
-            setAccessibilityElement(!(artifact?.text.isEmpty ?? true))
-            setAccessibilityRole(.staticText)
-            setAccessibilityValue(artifact?.text)
+            syncAccessibility()
             needsDisplay = true
+        }
+    }
+    var customAccessibilityLabel: String? {
+        didSet {
+            syncAccessibility()
         }
     }
     var textColor: NSColor = .labelColor { didSet { needsDisplay = true } }
@@ -1112,31 +1801,69 @@ private final class _CoreTextDisplayView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    private func syncAccessibility() {
+        let resolvedLabel = customAccessibilityLabel ?? artifact?.text
+        let hasLabel = !(resolvedLabel?.isEmpty ?? true)
+        setAccessibilityElement(hasLabel)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel(hasLabel ? resolvedLabel : nil)
+        setAccessibilityValue(artifact?.text)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let artifact else { return }
-        artifact.draw(in: bounds, context: ctx, flipped: true, color: textColor.cgColor)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            artifact.draw(in: bounds, context: ctx, flipped: true, color: textColor.cgColor)
+        }
     }
 }
 
 @MainActor
-private final class _RichTextDisplayView: NSView {
+private final class _RichTextDisplayView: NSView, _HighlightStateReceiving {
     var artifact: RichTextLayoutArtifact? {
         didSet {
+            highlightedSpanIndex = nil
             setAccessibilityElement(!(artifact?.text.isEmpty ?? true))
             setAccessibilityRole(.staticText)
             setAccessibilityValue(artifact?.text)
             needsDisplay = true
         }
     }
+    var highlightedTextColorOverride: ComposeColor?
+    private var highlightedSpanIndex: Int?
 
     override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    func setActiveHighlight(token: AnyHashableSendable?) {
+        let nextIndex = token?.base as? Int
+        if let nextIndex {
+            let needsColorChange = highlightedTextColorOverride != nil
+                || (artifact?.hasHighlightedTextColor(forSpanIndex: nextIndex) ?? false)
+            guard needsColorChange else {
+                if highlightedSpanIndex != nil {
+                    highlightedSpanIndex = nil
+                    needsDisplay = true
+                }
+                return
+            }
+        }
+        guard highlightedSpanIndex != nextIndex else { return }
+        highlightedSpanIndex = nextIndex
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext, let artifact else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            artifact.draw(in: bounds, context: ctx, flipped: true) { color in
+            artifact.draw(
+                in: bounds,
+                context: ctx,
+                flipped: true,
+                highlightedSpanIndex: highlightedSpanIndex,
+                highlightedTextColorOverride: highlightedTextColorOverride
+            ) { color in
                 color.nsColor.cgColor
             }
         }
@@ -1195,10 +1922,23 @@ private func _makeCoreTextView() -> AnyObject {
 }
 
 @MainActor
-private func _updateCoreTextView(_ obj: AnyObject, artifact: TextLayoutArtifact?, color: ComposeColor) {
+private func _updateCoreTextView(
+    _ obj: AnyObject,
+    artifact: TextLayoutArtifact?,
+    color: ComposeColor,
+    accessibilityLabel: String?
+) {
     guard let v = obj as? _CoreTextDisplayView else { return }
+    v.customAccessibilityLabel = accessibilityLabel
     v.artifact = artifact
     v.textColor = color.nsColor
+}
+
+@MainActor
+private func _recycleCoreTextView(_ obj: AnyObject) {
+    guard let v = obj as? _CoreTextDisplayView else { return }
+    v.customAccessibilityLabel = nil
+    v.artifact = nil
 }
 
 @MainActor
@@ -1207,19 +1947,56 @@ private func _makeRichTextView() -> AnyObject {
 }
 
 @MainActor
-private func _updateRichTextView(_ obj: AnyObject, artifact: RichTextLayoutArtifact?) {
+private func _updateRichTextView(
+    _ obj: AnyObject,
+    artifact: RichTextLayoutArtifact?,
+    highlightedTextColorOverride: ComposeColor?
+) {
     guard let v = obj as? _RichTextDisplayView else { return }
+    v.highlightedTextColorOverride = highlightedTextColorOverride
     v.artifact = artifact
 }
 
 @MainActor
+private func _recycleRichTextView(_ obj: AnyObject) {
+    guard let v = obj as? _RichTextDisplayView else { return }
+    v.highlightedTextColorOverride = nil
+    v.setActiveHighlight(token: nil)
+    v.artifact = nil
+}
+
+@MainActor
 private final class _NonInteractiveImageView: NSImageView {
+    var borderNSColor: NSColor?
+    var borderWidthValue: CGFloat = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyDynamicBorderColor()
+    }
+
+    func applyDynamicBorderColor() {
+        wantsLayer = true
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.borderColor = borderNSColor?.cgColor
+            layer.borderWidth = borderNSColor != nil ? borderWidthValue : 0
+        }
+    }
 }
 
 @MainActor
 private func _makeImageView() -> AnyObject {
-    let iv = _NonInteractiveImageView()
+    let iv = _NonInteractiveImageView(frame: .zero)
     iv.imageAlignment = .alignCenter
     return iv
 }
@@ -1230,9 +2007,12 @@ private func _updateImageView(
     source: ImageSource,
     tintColor: ComposeColor?,
     contentMode: ImageContentMode,
+    cornerRadius: CGFloat,
+    borderColor: ComposeColor?,
+    borderWidth: CGFloat,
     accessibilityLabel: String?
 ) {
-    guard let iv = obj as? NSImageView else { return }
+    guard let iv = obj as? _NonInteractiveImageView else { return }
     switch source {
     case .system(let name, let pointSize, let weight):
         let nsWeight: NSFont.Weight = switch weight {
@@ -1250,6 +2030,10 @@ private func _updateImageView(
         iv.image = NSImage(systemSymbolName: name, accessibilityDescription: accessibilityLabel)?.withSymbolConfiguration(config)
     case .named(let name):
         iv.image = NSImage(named: NSImage.Name(name))
+    case .cgImage(let boxed):
+        let img = NSImage(cgImage: boxed.cgImage, size: boxed.pointSize)
+        img.isTemplate = tintColor != nil
+        iv.image = img
     }
     iv.contentTintColor = tintColor?.nsColor
     iv.imageScaling = switch contentMode {
@@ -1257,9 +2041,24 @@ private func _updateImageView(
     case .scaleAspectFill: .scaleAxesIndependently
     case .center: .scaleNone
     }
+    iv.wantsLayer = true
+    iv.layer?.cornerRadius = cornerRadius
+    iv.layer?.masksToBounds = cornerRadius > 0
+    iv.borderNSColor = borderColor?.nsColor
+    iv.borderWidthValue = borderWidth
+    iv.applyDynamicBorderColor()
     iv.setAccessibilityElement(accessibilityLabel != nil)
     iv.setAccessibilityRole(.image)
     iv.setAccessibilityLabel(accessibilityLabel)
+}
+
+@MainActor
+private func _recycleImageView(_ obj: AnyObject) {
+    guard let iv = obj as? _NonInteractiveImageView else { return }
+    iv.image = nil
+    iv.borderNSColor = nil
+    iv.layer?.borderWidth = 0
+    iv.layer?.cornerRadius = 0
 }
 
 /// 泛型 AppKit 视图叶子：接入任意存量/自定义 `NSView`，享受 `ViewReusePool` 自动复用、`stateKey` 跳过更新与 `onRecycle` 生命周期清理。

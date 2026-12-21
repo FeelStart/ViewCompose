@@ -164,6 +164,70 @@ private struct Box: Layout, Sendable {
     #expect(truncated.frame.width <= 140)
 }
 
+@Test func textSupportsFluentModifiersLineHeightKernTruncationAndDecorations() {
+    let baseText = Text("ViewCompose Typography Engine")
+        .font(size: 16, weight: .semibold, design: .rounded)
+        .foregroundColor(0x2563EB)
+        .lineLimit(2)
+        .lineSpacing(4)
+        .minimumLineHeight(28)
+        .letterSpacing(1.5)
+        .multilineTextAlignment(.center)
+        .truncationMode(.middle, token: "...")
+        .underline()
+        .strikethrough()
+        .accessibilityLabel("排版引擎标题")
+
+    #expect(baseText.spec.fontSize == 16)
+    #expect(baseText.spec.weight == .semibold)
+    #expect(baseText.spec.design == .rounded)
+    #expect(baseText.color == 0x2563EB)
+    #expect(baseText.spec.maxLines == 2)
+    #expect(baseText.spec.lineSpacing == 4)
+    #expect(baseText.spec.minimumLineHeight == 28)
+    #expect(baseText.spec.letterSpacing == 1.5)
+    #expect(baseText.spec.alignment == .center)
+    #expect(baseText.spec.truncationMode == .middle)
+    #expect(baseText.spec.truncationToken == "...")
+    #expect(baseText.spec.underline == true)
+    #expect(baseText.spec.strikethrough == true)
+    #expect(baseText.accessibilityLabel == "排版引擎标题")
+
+    // 字距增大应使同文本测量宽度变宽
+    let normalW = TextLayout("ABCDEFGHIJ", fontSize: 15, letterSpacing: 0, cache: nil)
+        .layout(in: .atMost(width: 400)).frame.width
+    let wideW = TextLayout("ABCDEFGHIJ", fontSize: 15, letterSpacing: 3, cache: nil)
+        .layout(in: .atMost(width: 400)).frame.width
+    #expect(wideW > normalW + 15)
+
+    // minimumLineHeight 应撑高多行行距
+    let multiLine = "第一行文本\n第二行文本"
+    let defaultH = TextLayout(multiLine, fontSize: 15, cache: nil)
+        .layout(in: .atMost(width: 200)).frame.height
+    let tallH = TextLayout(multiLine, fontSize: 15, minimumLineHeight: 34, cache: nil)
+        .layout(in: .atMost(width: 200)).frame.height
+    #expect(tallH > defaultH + 10)
+
+    // middle / head / clip 截断均应限制在 maxLines 与 maxWidth 内
+    let longPath = "/Users/developer/workspace/ViewCompose/Sources/ViewCompose/Layout/TextLayout.swift"
+    for mode in [TextTruncationMode.tail, .middle, .head, .clip] {
+        let r = TextLayout(longPath, fontSize: 14, maxLines: 1, truncationMode: mode, cache: nil)
+            .layout(in: .atMost(width: 140))
+        let art = r.payload as? TextLayoutArtifact
+        #expect(art?.lineCount == 1)
+        #expect(art?.isTruncated == true)
+        #expect(r.frame.width <= 140)
+    }
+
+    // .padding(horizontal:vertical:) 与分边快捷修饰器
+    let padded = Text("Hi")
+        .padding(horizontal: 12, vertical: 6)
+        .layout(in: .atMost(width: 200))
+    let raw = Text("Hi").layout(in: .atMost(width: 200))
+    #expect(padded.frame.width == raw.frame.width + 24)
+    #expect(padded.frame.height == raw.frame.height + 12)
+}
+
 @Test func asyncLayoutSchedulerReturnsLatestResult() async {
     let scheduler = AsyncLayoutScheduler()
     let card = HStack(spacing: 8) {

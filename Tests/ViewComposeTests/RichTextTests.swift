@@ -179,4 +179,129 @@ import ViewCompose
     #expect(secondHighlightRects.count == secondSpanTargets.count)
 }
 
+@Test @MainActor func richTextSupportsInlineBadgeImageAttachmentsAndHighlightedTextColor() {
+    final class EventLog: @unchecked Sendable {
+        var events: [String] = []
+    }
+    let log = EventLog()
+
+    // 构造一张 16x16 内存 CGImage 作为内联图标附件
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = CGContext(
+        data: nil,
+        width: 16,
+        height: 16,
+        bitsPerComponent: 8,
+        bytesPerRow: 16 * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    ctx.setFillColor(CGColor(red: 0.96, green: 0.62, blue: 0.04, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+    let cgImg = ctx.makeImage()!
+
+    let rich = RichText(
+        defaultFontSize: 15,
+        lineSpacing: 4,
+        onLinkTap: { target in log.events.append(target) }
+    ) {
+        TextSpan.badge("置顶", backgroundColor: 0xEF4444, link: "badge:pin")
+        TextSpan(" ")
+        TextSpan.image(cgImage: cgImg, scale: 1, size: CGSize(width: 16, height: 16), cornerRadius: 4)
+        TextSpan(" 支持内联图文混排与 ")
+        TextSpan.link(
+            "蓝底白字按压链接",
+            target: "link:invert",
+            color: 0x2563EB,
+            highlightColor: 0x2563EB,
+            highlightedTextColor: 0xFFFFFF
+        )
+    }
+
+    let result = rich.layout(in: .atMost(width: 240))
+    let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
+    mountView.render(result)
+
+    var artifact: RichTextLayoutArtifact?
+    result.visitFrames(scale: 1) { _, payload in
+        if let spec = payload as? MountSpec, let art = spec.artifact as? RichTextLayoutArtifact {
+            artifact = art
+        }
+    }
+
+    #expect(artifact != nil)
+    #expect(result.frame.width > 0 && result.frame.height > 0)
+    // 内联徽章 + 按压变色链接都在 linkTargets 中
+    let resolved = artifact?.resolvedLinkRects(inWidth: result.frame.width) ?? []
+    let badgeTarget = resolved.first { $0.target.link == "badge:pin" }
+    let invertTarget = resolved.first { $0.target.link == "link:invert" }
+    #expect(badgeTarget != nil)
+    #expect(invertTarget != nil)
+    #expect(invertTarget?.target.highlightedTextColor == 0xFFFFFF)
+    if let idx = invertTarget?.target.spanIndex {
+        #expect(artifact?.hasHighlightedTextColor(forSpanIndex: idx) == true)
+    }
+    if let badgeIdx = badgeTarget?.target.spanIndex {
+        #expect(artifact?.hasHighlightedTextColor(forSpanIndex: badgeIdx) == false)
+    }
+
+    // 实际走一遍 CGContext 绘制验证徽章、图片附件与高亮字色分支无崩溃
+    let drawCtx = CGContext(
+        data: nil,
+        width: Int(max(1, ceil(result.frame.width))),
+        height: Int(max(1, ceil(result.frame.height))),
+        bitsPerComponent: 8,
+        bytesPerRow: Int(max(1, ceil(result.frame.width))) * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    artifact?.draw(
+        in: CGRect(origin: .zero, size: result.frame.size),
+        context: drawCtx,
+        flipped: true,
+        highlightedSpanIndex: invertTarget?.target.spanIndex
+    ) { _ in
+        CGColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1)
+    }
+
+    // 点击内联徽章与链接均应准确命中
+    if let badgeRect = badgeTarget?.rect {
+        #expect(mountView.dispatchTap(at: CGPoint(x: badgeRect.midX, y: badgeRect.midY)) == true)
+    }
+    if let invertRect = invertTarget?.rect {
+        #expect(mountView.dispatchTap(at: CGPoint(x: invertRect.midX, y: invertRect.midY)) == true)
+    }
+    #expect(log.events == ["badge:pin", "link:invert"])
+}
+
+@Test @MainActor func buttonPrimitiveDispatchesWhenEnabledAndIgnoresWhenDisabled() {
+    final class Counter: @unchecked Sendable {
+        var count = 0
+    }
+    let counter = Counter()
+
+    let enabledBtn = Button("提交订单", style: .filled(0x2563EB)) {
+        counter.count += 1
+    }
+    let r1 = enabledBtn.layout(in: .atMost(width: 240))
+    let m1 = LayoutMountView(frame: CGRect(origin: .zero, size: r1.frame.size))
+    m1.render(r1)
+    // 1 个纯 CALayer 背景 + 1 个 Text 视图，零 UIButton
+    #expect(m1.mountedCount == 2)
+    #expect(m1.mountedViewCount == 1)
+    #expect(m1.tapRegionCount == 1)
+    #expect(m1.dispatchTap(at: CGPoint(x: r1.frame.midX, y: r1.frame.midY)) == true)
+    #expect(counter.count == 1)
+
+    let disabledBtn = Button("已禁用", style: .tinted(0x2563EB), isEnabled: false) {
+        counter.count += 1
+    }
+    let r2 = disabledBtn.layout(in: .atMost(width: 240))
+    let m2 = LayoutMountView(frame: CGRect(origin: .zero, size: r2.frame.size))
+    m2.render(r2)
+    #expect(m2.tapRegionCount == 0)
+    #expect(m2.dispatchTap(at: CGPoint(x: r2.frame.midX, y: r2.frame.midY)) == false)
+    #expect(counter.count == 1)
+}
+
 #endif

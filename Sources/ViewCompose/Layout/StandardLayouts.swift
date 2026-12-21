@@ -275,6 +275,179 @@ extension Sized: Layout, _LayoutDataProviding where Child: Layout {
 
 extension Sized: Sendable where Child: Sendable {}
 
+/// 灵活约束盒（支持最小/最大/理想尺寸与容器内对齐），类似 SwiftUI `.frame(minWidth:maxWidth:minHeight:maxHeight:alignment:)`。
+public struct Frame<Child> {
+    public var minWidth: CGFloat?
+    public var maxWidth: CGFloat?
+    public var minHeight: CGFloat?
+    public var maxHeight: CGFloat?
+    public var alignment: Alignment
+    public var child: Child
+
+    public init(
+        minWidth: CGFloat? = nil,
+        maxWidth: CGFloat? = nil,
+        minHeight: CGFloat? = nil,
+        maxHeight: CGFloat? = nil,
+        alignment: Alignment = .center,
+        child: Child
+    ) {
+        self.minWidth = minWidth
+        self.maxWidth = maxWidth
+        self.minHeight = minHeight
+        self.maxHeight = maxHeight
+        self.alignment = alignment
+        self.child = child
+    }
+}
+
+extension Frame: Layout, _LayoutDataProviding where Child: Layout {
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        _resolveLayoutDataOptional(key, on: child)
+    }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        if Task.isCancelled { return LayoutResult() }
+        // 1. 解析自身被父约束裁剪后的目标边界
+        let targetMaxW: CGFloat = {
+            if let mw = maxWidth {
+                return mw.isFinite ? min(max(0, mw), constraints.maxWidth) : constraints.maxWidth
+            }
+            return constraints.maxWidth
+        }()
+        let targetMaxH: CGFloat = {
+            if let mh = maxHeight {
+                return mh.isFinite ? min(max(0, mh), constraints.maxHeight) : constraints.maxHeight
+            }
+            return constraints.maxHeight
+        }()
+        let targetMinW: CGFloat = {
+            let base = max(constraints.minWidth, minWidth ?? 0)
+            return min(base, targetMaxW)
+        }()
+        let targetMinH: CGFloat = {
+            let base = max(constraints.minHeight, minHeight ?? 0)
+            return min(base, targetMaxH)
+        }()
+
+        // 2. 子节点默认可自由收缩（仅在 alignment 为 .fill 时向下传递紧约束）
+        let childConstraints = SizeConstraints(
+            minWidth: (alignment.horizontal == .fill && targetMaxW.isFinite && targetMinW == targetMaxW) ? targetMaxW : 0,
+            maxWidth: targetMaxW,
+            minHeight: (alignment.vertical == .fill && targetMaxH.isFinite && targetMinH == targetMaxH) ? targetMaxH : 0,
+            maxHeight: targetMaxH
+        )
+        var r = child.layout(in: childConstraints)
+
+        // 3. 若显式传入 maxWidth == .infinity 且父容器有有限上界，则撑满可用宽度（同 SwiftUI 习惯）
+        let proposedW: CGFloat = if maxWidth == .infinity && constraints.maxWidth.isFinite {
+            constraints.maxWidth
+        } else {
+            min(max(r.frame.width, targetMinW), targetMaxW)
+        }
+        let proposedH: CGFloat = if maxHeight == .infinity && constraints.maxHeight.isFinite {
+            constraints.maxHeight
+        } else {
+            min(max(r.frame.height, targetMinH), targetMaxH)
+        }
+
+        let finalSize = constraints.constrain(CGSize(width: proposedW, height: proposedH))
+        let x = alignment.horizontal.offset(childWidth: r.frame.width, containerWidth: finalSize.width)
+        let y = alignment.vertical.offset(childHeight: r.frame.height, containerHeight: finalSize.height)
+        r.frame.origin = CGPoint(x: x, y: y)
+        return LayoutResult(frame: CGRect(origin: .zero, size: finalSize), children: [r])
+    }
+}
+
+extension Frame: Sendable where Child: Sendable {}
+
+/// 宽高比适配模式（`.fit` 在约束内取最大不溢出尺寸，`.fill` 优先占满已知边）。
+public enum AspectRatioContentMode: Hashable, Sendable {
+    case fit
+    case fill
+}
+
+/// 宽高比约束修饰器（`ratio = width / height`，如 `16 / 9`）。
+public struct AspectRatio<Child> {
+    public var ratio: CGFloat
+    public var contentMode: AspectRatioContentMode
+    public var child: Child
+
+    public init(_ ratio: CGFloat, contentMode: AspectRatioContentMode = .fit, child: Child) {
+        self.ratio = ratio
+        self.contentMode = contentMode
+        self.child = child
+    }
+}
+
+extension AspectRatio: Layout, _LayoutDataProviding where Child: Layout {
+    func _layoutDataValue<K: LayoutDataKey>(for key: K.Type) -> K.Value? {
+        _resolveLayoutDataOptional(key, on: child)
+    }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        if Task.isCancelled { return LayoutResult() }
+        guard ratio.isFinite, ratio > 0 else {
+            return child.layout(in: constraints)
+        }
+
+        let hasTightW = constraints.minWidth == constraints.maxWidth && constraints.maxWidth.isFinite
+        let hasTightH = constraints.minHeight == constraints.maxHeight && constraints.maxHeight.isFinite
+        let hasFiniteW = constraints.maxWidth.isFinite
+        let hasFiniteH = constraints.maxHeight.isFinite
+
+        let targetSize: CGSize?
+        if hasTightW && !hasTightH {
+            let w = constraints.maxWidth
+            targetSize = constraints.constrain(CGSize(width: w, height: w / ratio))
+        } else if hasTightH && !hasTightW {
+            let h = constraints.maxHeight
+            targetSize = constraints.constrain(CGSize(width: h * ratio, height: h))
+        } else if hasFiniteW && hasFiniteH {
+            let wFromH = constraints.maxHeight * ratio
+            let hFromW = constraints.maxWidth / ratio
+            switch contentMode {
+            case .fit:
+                if hFromW <= constraints.maxHeight {
+                    targetSize = constraints.constrain(CGSize(width: constraints.maxWidth, height: hFromW))
+                } else {
+                    targetSize = constraints.constrain(CGSize(width: wFromH, height: constraints.maxHeight))
+                }
+            case .fill:
+                if hFromW >= constraints.maxHeight {
+                    targetSize = constraints.constrain(CGSize(width: constraints.maxWidth, height: hFromW))
+                } else {
+                    targetSize = constraints.constrain(CGSize(width: wFromH, height: constraints.maxHeight))
+                }
+            }
+        } else if hasFiniteW {
+            let w = constraints.maxWidth
+            targetSize = constraints.constrain(CGSize(width: w, height: w / ratio))
+        } else if hasFiniteH {
+            let h = constraints.maxHeight
+            targetSize = constraints.constrain(CGSize(width: h * ratio, height: h))
+        } else {
+            targetSize = nil
+        }
+
+        if let size = targetSize {
+            var r = child.layout(in: .exact(width: size.width, height: size.height))
+            r.frame.origin = .zero
+            return LayoutResult(frame: CGRect(origin: .zero, size: size), children: [r])
+        }
+
+        // 双轴无界时先测子节点再按比例补齐
+        var r = child.layout(in: constraints)
+        r.frame.origin = .zero
+        let w = r.frame.width > 0 ? r.frame.width : r.frame.height * ratio
+        let h = w > 0 ? w / ratio : 0
+        let finalSize = constraints.constrain(CGSize(width: w, height: h))
+        return LayoutResult(frame: CGRect(origin: .zero, size: finalSize), children: [r])
+    }
+}
+
+extension AspectRatio: Sendable where Child: Sendable {}
+
 // MARK: - Padding
 
 public struct EdgeInsets: Hashable, Sendable {
@@ -699,12 +872,41 @@ public extension Layout {
         Padding(inset, child: self)
     }
 
+    func padding(horizontal: CGFloat = 0, vertical: CGFloat = 0) -> Padding<Self> {
+        Padding(insets: EdgeInsets(horizontal: horizontal, vertical: vertical), child: self)
+    }
+
+    func padding(top: CGFloat = 0, leading: CGFloat = 0, bottom: CGFloat = 0, trailing: CGFloat = 0) -> Padding<Self> {
+        Padding(insets: EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing), child: self)
+    }
+
     func padding(_ insets: EdgeInsets) -> Padding<Self> {
         Padding(insets: insets, child: self)
     }
 
     func size(width: CGFloat? = nil, height: CGFloat? = nil) -> Sized<Self> {
         Sized(width: width, height: height, child: self)
+    }
+
+    func frame(
+        minWidth: CGFloat? = nil,
+        maxWidth: CGFloat? = nil,
+        minHeight: CGFloat? = nil,
+        maxHeight: CGFloat? = nil,
+        alignment: Alignment = .center
+    ) -> Frame<Self> {
+        Frame(
+            minWidth: minWidth,
+            maxWidth: maxWidth,
+            minHeight: minHeight,
+            maxHeight: maxHeight,
+            alignment: alignment,
+            child: self
+        )
+    }
+
+    func aspectRatio(_ ratio: CGFloat, contentMode: AspectRatioContentMode = .fit) -> AspectRatio<Self> {
+        AspectRatio(ratio, contentMode: contentMode, child: self)
     }
 
     func weight(_ value: CGFloat) -> Weight<Self> {

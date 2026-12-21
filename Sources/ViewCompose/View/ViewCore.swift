@@ -48,6 +48,8 @@ public struct AnyHashableSendable: Hashable, Sendable {
     private let _equals: @Sendable (any Hashable & Sendable) -> Bool
     private let _hash: @Sendable (inout Hasher) -> Void
 
+    public var base: any Hashable & Sendable { _base }
+
     public init<T: Hashable & Sendable>(_ base: T) {
         self._base = base
         self._equals = { other in
@@ -80,6 +82,10 @@ struct _TapRegionSpec: Sendable {
     let highlightColor: ComposeColor?
     /// 高亮绘制时的额外外扩内边距（正值表示向外扩展，如富文本链接左右微扩 2pt）。
     let highlightOutsets: EdgeInsets
+    /// 可选关联视图 ID：当非 nil 时，宿主将背景高亮插到该视图图层正下方，并向其推送按压态 token（支持按下变字色）。
+    let highlightTargetViewID: ViewID?
+    /// 推送给 `highlightTargetViewID` 对应视图的按压态标识（如 `RichText` 的 `spanIndex`）。
+    let highlightToken: AnyHashableSendable?
     let action: @MainActor @Sendable () -> Void
 
     init(
@@ -89,6 +95,8 @@ struct _TapRegionSpec: Sendable {
         highlightGroupID: String? = nil,
         highlightColor: ComposeColor? = nil,
         highlightOutsets: EdgeInsets = EdgeInsets(all: 0),
+        highlightTargetViewID: ViewID? = nil,
+        highlightToken: AnyHashableSendable? = nil,
         action: @escaping @MainActor @Sendable () -> Void
     ) {
         self.id = id
@@ -97,8 +105,16 @@ struct _TapRegionSpec: Sendable {
         self.highlightGroupID = highlightGroupID
         self.highlightColor = highlightColor
         self.highlightOutsets = highlightOutsets
+        self.highlightTargetViewID = highlightTargetViewID
+        self.highlightToken = highlightToken
         self.action = action
     }
+}
+
+/// 内部协议：允许挂载视图接收宿主统一 Hit-Test 下发的按压态 token（如 `RichText` 按下变字色）。
+@MainActor
+protocol _HighlightStateReceiving: AnyObject {
+    func setActiveHighlight(token: AnyHashableSendable?)
 }
 
 /// 装入 `LayoutResult.payload` 的统一渲染载荷，彻底解耦几何求解与视图挂载。

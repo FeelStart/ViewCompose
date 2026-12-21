@@ -193,11 +193,20 @@ private struct RichTextDemoPageView: View, Sendable {
                     linkHighlightOutsets: linkHighlightOutsets,
                     onLinkTap: onLinkTap
                 ) {
-                    TextSpan("新版本已原生内置 ")
+                    TextSpan.badge("置顶", backgroundColor: 0xEF4444, link: "badge:pinned")
+                    TextSpan.icon(systemName: "sparkles", pointSize: 13, tint: 0xF59E0B)
+                    TextSpan(" 新版本已原生内置 ")
                     TextSpan("RichText", weight: .semibold, design: .monospaced, color: 0x7C3AED)
                     TextSpan(" 与 ")
-                    TextSpan.link("@ViewCompose", target: "user:@ViewCompose", weight: .semibold, color: 0x2563EB)
-                    TextSpan(" 宿主命中表。支持跨行超长话题整段联动高亮，例如 ")
+                    TextSpan.link(
+                        "@ViewCompose",
+                        target: "user:@ViewCompose",
+                        weight: .semibold,
+                        color: 0x2563EB,
+                        highlightColor: 0x2563EB,
+                        highlightedTextColor: 0xFFFFFF
+                    )
+                    TextSpan("（按住体验蓝底白字反色）。支持跨行超长话题整段联动高亮，例如 ")
                     TextSpan.link(
                         "#Swift6严格并发与CoreText后台预排版跨行链接联动高亮演示#",
                         target: "topic:Swift6CoreText",
@@ -212,7 +221,7 @@ private struct RichTextDemoPageView: View, Sendable {
                         color: 0x2563EB,
                         underline: true
                     )
-                    TextSpan("。整段文本只挂载 1 个绘图视图，按压高亮由宿主单层 CAShapeLayer 渲染。")
+                    TextSpan("。整段图文混排只挂载 1 个绘图视图。")
                 }
             }
             .padding(14)

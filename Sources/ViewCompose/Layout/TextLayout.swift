@@ -51,6 +51,23 @@ public enum TextAlignment: Hashable, Sendable {
     case trailing
 }
 
+/// 文本溢出截断模式（默认 `.tail` 尾部省略号）。
+public enum TextTruncationMode: Hashable, Sendable {
+    case tail
+    case middle
+    case head
+    case clip
+
+    var ctTruncationType: CTLineTruncationType? {
+        switch self {
+        case .tail: .end
+        case .middle: .middle
+        case .head: .start
+        case .clip: nil
+        }
+    }
+}
+
 // MARK: - 纯值文本规格（Sendable / Hashable，可跨线程与缓存）
 
 public struct TextSpec: Hashable, Sendable {
@@ -61,7 +78,17 @@ public struct TextSpec: Hashable, Sendable {
     public var design: FontDesign
     public var alignment: TextAlignment
     public var lineSpacing: CGFloat
+    /// 可选最小行高（`nil` 或 `<= 0` 表示使用字体默认行高）。
+    public var minimumLineHeight: CGFloat?
+    /// 字间距（kerning，单位 pt；`0` 表示默认字距）。
+    public var letterSpacing: CGFloat
     public var maxLines: Int
+    /// 文本溢出截断方式（默认 `.tail` 尾部省略号）。
+    public var truncationMode: TextTruncationMode
+    /// 自定义省略符号（默认 `"…"`，仅在 `truncationMode != .clip` 时生效）。
+    public var truncationToken: String
+    public var underline: Bool
+    public var strikethrough: Bool
 
     public init(
         _ text: String,
@@ -71,7 +98,13 @@ public struct TextSpec: Hashable, Sendable {
         design: FontDesign = .default,
         alignment: TextAlignment = .leading,
         lineSpacing: CGFloat = 0,
-        maxLines: Int = 0
+        minimumLineHeight: CGFloat? = nil,
+        letterSpacing: CGFloat = 0,
+        maxLines: Int = 0,
+        truncationMode: TextTruncationMode = .tail,
+        truncationToken: String = "\u{2026}",
+        underline: Bool = false,
+        strikethrough: Bool = false
     ) {
         self.text = text
         self.fontName = fontName
@@ -80,7 +113,13 @@ public struct TextSpec: Hashable, Sendable {
         self.design = design
         self.alignment = alignment
         self.lineSpacing = lineSpacing
+        self.minimumLineHeight = minimumLineHeight.flatMap { $0 > 0 ? $0 : nil }
+        self.letterSpacing = letterSpacing
         self.maxLines = max(0, maxLines)
+        self.truncationMode = truncationMode
+        self.truncationToken = truncationToken
+        self.underline = underline
+        self.strikethrough = strikethrough
     }
 }
 
@@ -92,6 +131,9 @@ public final class TextLayoutArtifact: @unchecked Sendable {
     public let lineCount: Int
     public let isTruncated: Bool
     public let alignment: TextAlignment
+    public let fontSize: CGFloat
+    public let underline: Bool
+    public let strikethrough: Bool
     public let firstBaseline: CGFloat?
     public let lines: [CTLine]
     public let lineWidths: [CGFloat]
@@ -103,6 +145,9 @@ public final class TextLayoutArtifact: @unchecked Sendable {
         size: CGSize,
         isTruncated: Bool = false,
         alignment: TextAlignment = .leading,
+        fontSize: CGFloat = 15,
+        underline: Bool = false,
+        strikethrough: Bool = false,
         firstBaseline: CGFloat?,
         lines: [CTLine],
         lineWidths: [CGFloat] = [],
@@ -113,6 +158,9 @@ public final class TextLayoutArtifact: @unchecked Sendable {
         self.lineCount = lines.count
         self.isTruncated = isTruncated
         self.alignment = alignment
+        self.fontSize = fontSize
+        self.underline = underline
+        self.strikethrough = strikethrough
         self.firstBaseline = firstBaseline
         self.lines = lines
         self.lineWidths = lineWidths
@@ -138,6 +186,8 @@ public final class TextLayoutArtifact: @unchecked Sendable {
             ctx.setFillColor(color)
         }
 
+        let thickness = max(1, (fontSize / 15).rounded(.toNearestOrAwayFromZero))
+
         for (i, line) in lines.enumerated() {
             let origin = lineOrigins[i]
             let lineW = i < lineWidths.count ? lineWidths[i] : 0
@@ -148,6 +198,20 @@ public final class TextLayoutArtifact: @unchecked Sendable {
             }
             ctx.textPosition = CGPoint(x: drawX, y: -origin.y)
             CTLineDraw(line, ctx)
+
+            if (underline || strikethrough) && lineW > 0 {
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                if underline {
+                    let underlineY = -(origin.y + max(1.5, descent * 0.45))
+                    ctx.fill(CGRect(x: drawX, y: underlineY, width: lineW, height: thickness))
+                }
+                if strikethrough {
+                    let strikeY = -(origin.y - ascent * 0.32)
+                    ctx.fill(CGRect(x: drawX, y: strikeY, width: lineW, height: thickness))
+                }
+            }
         }
         ctx.restoreGState()
     }
@@ -279,6 +343,37 @@ func _resolveCTFont(
     #endif
 }
 
+func _makeParagraphStyle(lineSpacing: CGFloat, minimumLineHeight: CGFloat?) -> CTParagraphStyle {
+    var spacing = lineSpacing
+    if var minHeight = minimumLineHeight, minHeight > 0 {
+        return withUnsafePointer(to: &spacing) { spacingPtr in
+            withUnsafePointer(to: &minHeight) { minPtr in
+                var settings = [
+                    CTParagraphStyleSetting(
+                        spec: .lineSpacingAdjustment,
+                        valueSize: MemoryLayout<CGFloat>.size,
+                        value: spacingPtr
+                    ),
+                    CTParagraphStyleSetting(
+                        spec: .minimumLineHeight,
+                        valueSize: MemoryLayout<CGFloat>.size,
+                        value: minPtr
+                    ),
+                ]
+                return CTParagraphStyleCreate(&settings, settings.count)
+            }
+        }
+    }
+    return withUnsafePointer(to: &spacing) { spacingPtr in
+        var setting = CTParagraphStyleSetting(
+            spec: .lineSpacingAdjustment,
+            valueSize: MemoryLayout<CGFloat>.size,
+            value: spacingPtr
+        )
+        return CTParagraphStyleCreate(&setting, 1)
+    }
+}
+
 // MARK: - CoreText 线程安全文本叶子节点
 
 public struct TextLayout: Layout, Sendable {
@@ -298,7 +393,13 @@ public struct TextLayout: Layout, Sendable {
         design: FontDesign = .default,
         alignment: TextAlignment = .leading,
         lineSpacing: CGFloat = 0,
+        minimumLineHeight: CGFloat? = nil,
+        letterSpacing: CGFloat = 0,
         maxLines: Int = 0,
+        truncationMode: TextTruncationMode = .tail,
+        truncationToken: String = "\u{2026}",
+        underline: Bool = false,
+        strikethrough: Bool = false,
         cache: TextLayoutCache? = .shared
     ) {
         self.spec = TextSpec(
@@ -309,7 +410,13 @@ public struct TextLayout: Layout, Sendable {
             design: design,
             alignment: alignment,
             lineSpacing: lineSpacing,
-            maxLines: maxLines
+            minimumLineHeight: minimumLineHeight,
+            letterSpacing: letterSpacing,
+            maxLines: maxLines,
+            truncationMode: truncationMode,
+            truncationToken: truncationToken,
+            underline: underline,
+            strikethrough: strikethrough
         )
         self.cache = cache
     }
@@ -318,7 +425,17 @@ public struct TextLayout: Layout, Sendable {
         if Task.isCancelled { return LayoutResult() }
         guard !spec.text.isEmpty else {
             let size = constraints.constrain(.zero)
-            let artifact = TextLayoutArtifact(text: "", size: size, firstBaseline: nil, lines: [], lineOrigins: [])
+            let artifact = TextLayoutArtifact(
+                text: "",
+                size: size,
+                alignment: spec.alignment,
+                fontSize: spec.fontSize,
+                underline: spec.underline,
+                strikethrough: spec.strikethrough,
+                firstBaseline: nil,
+                lines: [],
+                lineOrigins: []
+            )
             return LayoutResult(frame: CGRect(origin: .zero, size: size), payload: artifact)
         }
 
@@ -346,22 +463,16 @@ public struct TextLayout: Layout, Sendable {
 
     private static func measureCoreText(spec: TextSpec, maxWidth: CGFloat, maxHeight: CGFloat) -> TextLayoutArtifact {
         let font = resolveCTFont(spec: spec)
+        let paragraphStyle = _makeParagraphStyle(lineSpacing: spec.lineSpacing, minimumLineHeight: spec.minimumLineHeight)
 
-        var lineSpacing = spec.lineSpacing
-        let paragraphStyle = withUnsafePointer(to: &lineSpacing) { ptr -> CTParagraphStyle in
-            var setting = CTParagraphStyleSetting(
-                spec: .lineSpacingAdjustment,
-                valueSize: MemoryLayout<CGFloat>.size,
-                value: ptr
-            )
-            return CTParagraphStyleCreate(&setting, 1)
-        }
-
-        let attributes: [CFString: Any] = [
+        var attributes: [CFString: Any] = [
             kCTFontAttributeName: font,
             kCTParagraphStyleAttributeName: paragraphStyle,
             kCTForegroundColorFromContextAttributeName: kCFBooleanTrue as Any,
         ]
+        if spec.letterSpacing != 0 {
+            attributes[kCTKernAttributeName] = NSNumber(value: Double(spec.letterSpacing))
+        }
         let attributed = CFAttributedStringCreate(kCFAllocatorDefault, spec.text as CFString, attributes as CFDictionary)!
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
 
@@ -372,7 +483,17 @@ public struct TextLayout: Layout, Sendable {
         let rawLines = (CTFrameGetLines(frame) as? [CTLine]) ?? []
         let lineCount = spec.maxLines > 0 ? min(rawLines.count, spec.maxLines) : rawLines.count
         guard lineCount > 0 else {
-            return TextLayoutArtifact(text: spec.text, size: .zero, firstBaseline: nil, lines: [], lineOrigins: [])
+            return TextLayoutArtifact(
+                text: spec.text,
+                size: .zero,
+                alignment: spec.alignment,
+                fontSize: spec.fontSize,
+                underline: spec.underline,
+                strikethrough: spec.strikethrough,
+                firstBaseline: nil,
+                lines: [],
+                lineOrigins: []
+            )
         }
 
         var lines = Array(rawLines.prefix(lineCount))
@@ -384,15 +505,16 @@ public struct TextLayout: Layout, Sendable {
         let lastLineEnd = lastLineRange.location + lastLineRange.length
         let isTruncated = (spec.maxLines > 0 && rawLines.count > spec.maxLines) || lastLineEnd < totalUTF16Length
 
-        if isTruncated, lastLineRange.location < totalUTF16Length {
+        if isTruncated, let ctTruncation = spec.truncationMode.ctTruncationType, lastLineRange.location < totalUTF16Length {
             let nsText = spec.text as NSString
-            let tokenAttr = CFAttributedStringCreate(kCFAllocatorDefault, "\u{2026}" as CFString, attributes as CFDictionary)!
+            let tokenString = spec.truncationToken.isEmpty ? "\u{2026}" : spec.truncationToken
+            let tokenAttr = CFAttributedStringCreate(kCFAllocatorDefault, tokenString as CFString, attributes as CFDictionary)!
             let tokenLine = CTLineCreateWithAttributedString(tokenAttr)
             let lastLineText = nsText.substring(with: NSRange(location: lastLineRange.location, length: lastLineRange.length))
             let endedWithNewline = lastLineText.hasSuffix("\n") || lastLineText.hasSuffix("\r")
 
-            if endedWithNewline {
-                let candidate = lastLineText.trimmingCharacters(in: .newlines) + "\u{2026}"
+            if endedWithNewline && ctTruncation == .end {
+                let candidate = lastLineText.trimmingCharacters(in: .newlines) + tokenString
                 let candidateAttr = CFAttributedStringCreate(kCFAllocatorDefault, candidate as CFString, attributes as CFDictionary)!
                 let candidateLine = CTLineCreateWithAttributedString(candidateAttr)
                 let candidateWidth = CGFloat(CTLineGetTypographicBounds(candidateLine, nil, nil, nil))
@@ -404,22 +526,41 @@ public struct TextLayout: Layout, Sendable {
             } else {
                 let remainingLength = totalUTF16Length - lastLineRange.location
                 let maxWindow = max(lastLineRange.length * 4, 256)
-                let boundedLength: Int
-                if remainingLength > maxWindow {
-                    let probe = lastLineRange.location + maxWindow - 1
-                    let composed = nsText.rangeOfComposedCharacterSequence(at: probe)
-                    boundedLength = min(remainingLength, NSMaxRange(composed) - lastLineRange.location)
+                let rawTail: String
+                if ctTruncation == .end || remainingLength <= maxWindow {
+                    let boundedLength: Int
+                    if remainingLength > maxWindow {
+                        let probe = lastLineRange.location + maxWindow - 1
+                        let composed = nsText.rangeOfComposedCharacterSequence(at: probe)
+                        boundedLength = min(remainingLength, NSMaxRange(composed) - lastLineRange.location)
+                    } else {
+                        boundedLength = remainingLength
+                    }
+                    rawTail = nsText.substring(with: NSRange(location: lastLineRange.location, length: boundedLength))
+                } else if ctTruncation == .start {
+                    // 头部截断：优先保留文本末尾窗口
+                    let tailStartRaw = max(lastLineRange.location, totalUTF16Length - maxWindow)
+                    let composed = nsText.rangeOfComposedCharacterSequence(at: tailStartRaw)
+                    let tailStart = max(lastLineRange.location, composed.location)
+                    rawTail = nsText.substring(with: NSRange(location: tailStart, length: totalUTF16Length - tailStart))
                 } else {
-                    boundedLength = remainingLength
+                    // 中间截断：拼接首尾窗口，确保超长文本依然 O(1) 截断并保留开头与结尾字符
+                    let halfWindow = max(64, maxWindow / 2)
+                    let headProbe = lastLineRange.location + halfWindow - 1
+                    let headEnd = min(totalUTF16Length, NSMaxRange(nsText.rangeOfComposedCharacterSequence(at: headProbe)))
+                    let tailProbe = max(headEnd, totalUTF16Length - halfWindow)
+                    let tailStart = max(headEnd, nsText.rangeOfComposedCharacterSequence(at: tailProbe).location)
+                    let headPart = nsText.substring(with: NSRange(location: lastLineRange.location, length: headEnd - lastLineRange.location))
+                    let tailPart = nsText.substring(with: NSRange(location: tailStart, length: totalUTF16Length - tailStart))
+                    rawTail = headPart + tokenString + tailPart
                 }
-                let rawTail = nsText.substring(with: NSRange(location: lastLineRange.location, length: boundedLength))
                 let flattenedTail = rawTail
                     .replacingOccurrences(of: "\r\n", with: " ")
                     .replacingOccurrences(of: "\n", with: " ")
                     .replacingOccurrences(of: "\r", with: " ")
                 let tailAttr = CFAttributedStringCreate(kCFAllocatorDefault, flattenedTail as CFString, attributes as CFDictionary)!
                 let tailLine = CTLineCreateWithAttributedString(tailAttr)
-                lines[lineCount - 1] = CTLineCreateTruncatedLine(tailLine, Double(maxWidth), .end, tokenLine) ?? tokenLine
+                lines[lineCount - 1] = CTLineCreateTruncatedLine(tailLine, Double(maxWidth), ctTruncation, tokenLine) ?? tokenLine
             }
         }
 
@@ -453,6 +594,9 @@ public struct TextLayout: Layout, Sendable {
             size: CGSize(width: measuredWidth, height: ceil(measuredHeight)),
             isTruncated: isTruncated,
             alignment: spec.alignment,
+            fontSize: spec.fontSize,
+            underline: spec.underline,
+            strikethrough: spec.strikethrough,
             firstBaseline: firstBaseline,
             lines: lines,
             lineWidths: lineWidths,

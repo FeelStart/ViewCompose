@@ -564,3 +564,53 @@ private struct MockBoxView: View, Sendable {
     let result = layout.layout(in: .atMost(width: 200))
     #expect(result.frame.width > 0 && result.frame.height > 0)
 }
+
+@Test @MainActor func dividerAndImageCGImageCornerRadiusMountCleanly() {
+    // 1. Divider 自动按 LayoutEnvironment.displayScale 对齐 1px，且走纯 CALayer（零 UIView/NSView）
+    let scale2 = LayoutEnvironment(displayScale: 2)
+    let scale3 = LayoutEnvironment(displayScale: 3)
+    let hDiv = Divider().layout(in: .fixed(width: 200), environment: scale2)
+    #expect(hDiv.frame == CGRect(x: 0, y: 0, width: 200, height: 0.5))
+
+    let vDiv = Divider(axis: .vertical).layout(in: .fixed(height: 80), environment: scale3)
+    #expect(abs(vDiv.frame.width - (1.0 / 3.0)) < 0.001)
+    #expect(vDiv.frame.height == 80)
+
+    let divMount = LayoutMountView(frame: CGRect(x: 0, y: 0, width: 200, height: 2))
+    divMount.render(hDiv)
+    #expect(divMount.mountedCount == 1)
+    #expect(divMount.mountedViewCount == 0)
+
+    // 2. Image(.cgImage) 自动读取像素点尺寸、支持圆角/边框链式设置与 .aspectRatio
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let ctx = CGContext(
+        data: nil,
+        width: 80,
+        height: 40,
+        bitsPerComponent: 8,
+        bytesPerRow: 80 * 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    ctx.setFillColor(CGColor(red: 0.15, green: 0.39, blue: 0.92, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: 80, height: 40))
+    let cgImg = ctx.makeImage()!
+
+    let imgView = Image(cgImage: cgImg, scale: 2, accessibilityLabel: "Banner")
+        .contentMode(.scaleAspectFill)
+        .cornerRadius(12, border: .separator, borderWidth: 1)
+
+    let natural = imgView.layout(in: .atMost(width: 200))
+    #expect(natural.frame == CGRect(x: 0, y: 0, width: 40, height: 20))
+
+    let banner = imgView
+        .aspectRatio(16 / 9)
+        .layout(in: .fixed(width: 160))
+    #expect(banner.frame.width == 160)
+    #expect(abs(banner.frame.height - 90) < 0.01)
+
+    let imgMount = LayoutMountView(frame: CGRect(origin: .zero, size: banner.frame.size))
+    imgMount.render(banner)
+    #expect(imgMount.mountedCount == 1)
+    #expect(imgMount.mountedViewCount == 1)
+}

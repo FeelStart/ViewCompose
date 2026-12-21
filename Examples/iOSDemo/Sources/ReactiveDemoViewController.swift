@@ -175,18 +175,13 @@ final class ReactiveDemoViewController: ComposeHostingController {
         let state = ReactiveShowcaseState()
         self.state = state
 
-        var badgeRef: UILabel?
-        var mountRef: LayoutMountView?
+        weak var weakSelf: ReactiveDemoViewController?
 
         super.init(
             scrollable: true,
             reusePool: ViewReusePool(maxPerReuseID: 64),
             onCommit: { metrics in
-                badgeRef?.text = "变更 \(state.mutations) · 提交 \(metrics.commitCount) · 挂载 \(metrics.mountedCount) · 池 \(metrics.poolCount)"
-                badgeRef?.sizeToFit()
-                if let mountRef {
-                    applyWireframeBorders(to: mountRef, enabled: state.showWireframe)
-                }
+                weakSelf?.updateCommitMetrics(metrics)
             },
             content: {
                 ReactiveShowcasePageView(
@@ -204,11 +199,16 @@ final class ReactiveDemoViewController: ComposeHostingController {
                 )
             }
         )
+        weakSelf = self
 
         metricsBadge.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
         metricsBadge.textColor = uiColor(0x334155)
-        badgeRef = metricsBadge
-        mountRef = mountView
         navigationItem.rightBarButtonItem = UIBarButtonItem(customView: metricsBadge)
+    }
+
+    private func updateCommitMetrics(_ metrics: ComposeCommitMetrics) {
+        metricsBadge.text = "变更 \(state.mutations) · 提交 \(metrics.commitCount) · 挂载 \(metrics.mountedCount) · 池 \(metrics.poolCount)"
+        metricsBadge.sizeToFit()
+        applyWireframeBorders(to: mountView, enabled: state.showWireframe)
     }
 }

@@ -278,18 +278,14 @@ final class StorefrontDemoViewController: ComposeHostingController {
         let state = StorefrontState()
         self.state = state
 
-        var badgeRef: UILabel?
-        var mountRef: LayoutMountView?
+        weak var weakSelf: StorefrontDemoViewController?
 
         super.init(
             scrollable: true,
             incrementalMount: true,
             reusePool: ViewReusePool(maxPerReuseID: 64),
             onCommit: { metrics in
-                let realViews = mountRef?.mountedViewCount ?? 0
-                let taps = mountRef?.tapRegionCount ?? 0
-                badgeRef?.text = "图元:\(metrics.mountedCount) UIView:\(realViews) 点击:\(taps)"
-                badgeRef?.sizeToFit()
+                weakSelf?.updateCommitMetrics(metrics)
             },
             content: {
                 StorefrontPageView(
@@ -306,16 +302,22 @@ final class StorefrontDemoViewController: ComposeHostingController {
                 )
             }
         )
+        weakSelf = self
 
         metricsBadge.font = .monospacedSystemFont(ofSize: 10.5, weight: .medium)
         metricsBadge.textColor = .secondaryLabel
-        badgeRef = metricsBadge
-        mountRef = mountView
         navigationItem.rightBarButtonItem = UIBarButtonItem(customView: metricsBadge)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
+    }
+
+    private func updateCommitMetrics(_ metrics: ComposeCommitMetrics) {
+        let realViews = mountView.mountedViewCount
+        let taps = mountView.tapRegionCount
+        metricsBadge.text = "图元:\(metrics.mountedCount) UIView:\(realViews) 点击:\(taps)"
+        metricsBadge.sizeToFit()
     }
 }

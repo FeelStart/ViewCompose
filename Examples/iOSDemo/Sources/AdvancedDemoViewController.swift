@@ -169,21 +169,13 @@ final class AdvancedDemoViewController: ComposeHostingController {
         let state = AdvancedDemoState()
         self.state = state
 
-        var badgeRef: UILabel?
-        var mountRef: LayoutMountView?
+        weak var weakSelf: AdvancedDemoViewController?
 
         super.init(
             scrollable: true,
             reusePool: ViewReusePool(maxPerReuseID: 64),
             onCommit: { metrics in
-                badgeRef?.text = String(
-                    format: "%.0f×%.0f · 挂载 %d · 池 %d",
-                    metrics.size.width, metrics.size.height, metrics.mountedCount, metrics.poolCount
-                )
-                badgeRef?.sizeToFit()
-                if let mountRef {
-                    applyWireframeBorders(to: mountRef, enabled: state.showWireframe)
-                }
+                weakSelf?.updateCommitMetrics(metrics)
             },
             content: {
                 AdvancedDemoPageView(
@@ -197,11 +189,19 @@ final class AdvancedDemoViewController: ComposeHostingController {
                 )
             }
         )
+        weakSelf = self
 
         metricsBadge.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
         metricsBadge.textColor = uiColor(0x475569)
-        badgeRef = metricsBadge
-        mountRef = mountView
         navigationItem.rightBarButtonItem = UIBarButtonItem(customView: metricsBadge)
+    }
+
+    private func updateCommitMetrics(_ metrics: ComposeCommitMetrics) {
+        metricsBadge.text = String(
+            format: "%.0f×%.0f · 挂载 %d · 池 %d",
+            metrics.size.width, metrics.size.height, metrics.mountedCount, metrics.poolCount
+        )
+        metricsBadge.sizeToFit()
+        applyWireframeBorders(to: mountView, enabled: state.showWireframe)
     }
 }

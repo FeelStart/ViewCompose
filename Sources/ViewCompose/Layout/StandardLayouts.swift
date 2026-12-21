@@ -916,4 +916,12 @@ public extension Layout {
     func layoutPriority(_ value: Double) -> LayoutPriority<Self> {
         LayoutPriority(value, child: self)
     }
+
+    /// 在当前布局上方叠加前景布局（不改变当前节点测量尺寸）。
+    func overlay<O: Layout>(
+        alignment: Alignment = .center,
+        @LayoutBuilder _ content: () -> O
+    ) -> OverlayLayout<Self, O> {
+        OverlayLayout(alignment: alignment, content: self, overlay: content())
+    }
 }

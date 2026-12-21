@@ -235,6 +235,9 @@ private struct RichTextDemoPageView: View, Sendable {
             ) {
                 onCardTap("外层社交动态卡片（非链接区域穿透）")
             }
+            .onLongPress {
+                onCardTap("长按社交动态卡片（可弹出操作菜单）")
+            }
 
             // 3. 混排价格基线对齐（HStack .firstBaseline + 删除线 + 局部链接）
             VStack(spacing: 10, alignment: .fill) {
@@ -291,7 +294,13 @@ private struct RichTextDemoPageView: View, Sendable {
                     linkHighlightColor: linkHighlightColor,
                     linkHighlightCornerRadius: linkHighlightCornerRadius,
                     linkHighlightOutsets: linkHighlightOutsets,
-                    onLinkTap: onLinkTap
+                    onLinkTap: { target in
+                        if target == "terms:expand" {
+                            onToggleTerms()
+                        } else {
+                            onLinkTap(target)
+                        }
+                    }
                 ) {
                     TextSpan("继续使用即表示你已阅读并同意 ")
                     TextSpan.link("《ViewCompose 用户服务协议》", target: "legal:terms", weight: .medium, underline: true)
@@ -300,6 +309,10 @@ private struct RichTextDemoPageView: View, Sendable {
                     TextSpan("。富文本排版产物会在后台线程按 ")
                     TextSpan("RichTextSpec", design: .monospaced, color: .label)
                     TextSpan(" 缓存至 O(1) LRU，主线程切换深浅色或展开收起时无需创建额外链接控件。")
+                }
+                .expandToken("展开全文", target: "terms:expand")
+                .onLinkLongPress { target in
+                    onCardTap("长按富文本链接（可复制/弹出菜单）：\(target)")
                 }
             }
             .padding(14)

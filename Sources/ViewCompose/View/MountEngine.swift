@@ -108,14 +108,35 @@ public final class MountEngine {
     /// 按宿主坐标系逆序命中测试（内层优先于外层），命中时执行对应 `.onTap` 回调并返回 `true`。
     @discardableResult
     public func dispatchTap(at point: CGPoint) -> Bool {
-        guard let hit = hitTestTapRegion(at: point) else { return false }
-        hit.spec.action()
+        guard let hit = hitTestTapRegion(at: point), let action = hit.spec.action else { return false }
+        action()
         return true
+    }
+
+    /// 按宿主坐标系逆序命中测试并执行对应 `.onLongPress` 回调（便于单元测试或自定义手势桥接）。
+    @discardableResult
+    public func dispatchLongPress(at point: CGPoint) -> Bool {
+        for region in tapRegions.reversed() {
+            if region.frame.contains(point), let longPress = region.spec.longPressAction {
+                longPress()
+                return true
+            }
+        }
+        return false
     }
 
     func hitTestTapRegion(at point: CGPoint) -> (frame: CGRect, spec: _TapRegionSpec)? {
         for region in tapRegions.reversed() {
             if region.frame.contains(point) {
+                return region
+            }
+        }
+        return nil
+    }
+
+    func hitTestLongPressRegion(at point: CGPoint) -> (frame: CGRect, spec: _TapRegionSpec)? {
+        for region in tapRegions.reversed() {
+            if region.frame.contains(point), region.spec.longPressAction != nil {
                 return region
             }
         }
@@ -279,10 +300,15 @@ public final class LayoutMountView: UIView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var activeLongPressRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var activeLongPressTask: Task<Void, Never>?
+    private var didTriggerLongPress = false
     private var activeHighlightFrames: [CGRect] = []
     private weak var activeHighlightReceiver: (any _HighlightStateReceiving)?
     private var highlightLayer: CAShapeLayer?
     private var highlightFadeGeneration: UInt64 = 0
+    private var isAnimatingLayoutTransition = false
+    private var transitionDuration: TimeInterval = 0.25
 
     private static let defaultHighlightColor = ComposeColor.dynamic(
         light: .rgba(0, 0, 0, 0.08),
@@ -316,25 +342,48 @@ public final class LayoutMountView: UIView, MountHost {
         }
     }
 
-    /// 挂载预先算好（可来自后台线程）的 `LayoutResult`
+    /// 挂载预先算好（可来自后台线程）的 `LayoutResult`（可选 `animated` 启用平滑布局位移动画）。
     public func render(
         _ result: LayoutResult,
         origin: CGPoint = .zero,
         scale: CGFloat? = nil,
         visibleRect: CGRect? = nil,
-        reusePool: ViewReusePool? = nil
+        reusePool: ViewReusePool? = nil,
+        animated: Bool = false,
+        animationDuration: TimeInterval = 0.25
     ) {
         lastPool = reusePool
         clearHighlight()
         let resolvedScale = scale ?? max(1, traitCollection.displayScale)
-        engine.mount(
-            result,
-            in: self,
-            origin: origin,
-            scale: resolvedScale,
-            visibleRect: visibleRect,
-            reusePool: reusePool
-        )
+        let shouldAnimate = animated && window != nil && animationDuration > 0 && mountedCount > 0
+        if shouldAnimate {
+            isAnimatingLayoutTransition = true
+            transitionDuration = animationDuration
+            UIView.animate(
+                withDuration: animationDuration,
+                delay: 0,
+                options: [.curveEaseInOut, .allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.engine.mount(
+                    result,
+                    in: self,
+                    origin: origin,
+                    scale: resolvedScale,
+                    visibleRect: visibleRect,
+                    reusePool: reusePool
+                )
+            }
+            isAnimatingLayoutTransition = false
+        } else {
+            engine.mount(
+                result,
+                in: self,
+                origin: origin,
+                scale: resolvedScale,
+                visibleRect: visibleRect,
+                reusePool: reusePool
+            )
+        }
         refreshDynamicLayerColors()
         rebuildAccessibilityElementsIfNeeded()
     }
@@ -343,10 +392,18 @@ public final class LayoutMountView: UIView, MountHost {
     public func render<V: View>(
         _ view: V,
         rootID: ViewID = .root,
-        reusePool: ViewReusePool? = nil
+        reusePool: ViewReusePool? = nil,
+        animated: Bool = false,
+        animationDuration: TimeInterval = 0.25
     ) {
         let result = view.layout(in: .exact(width: bounds.width, height: bounds.height), rootID: rootID)
-        render(result, origin: .zero, reusePool: reusePool)
+        render(
+            result,
+            origin: .zero,
+            reusePool: reusePool,
+            animated: animated,
+            animationDuration: animationDuration
+        )
     }
 
     public func unmountAll(reusePool: ViewReusePool? = nil) {
@@ -359,6 +416,12 @@ public final class LayoutMountView: UIView, MountHost {
     @discardableResult
     public func dispatchTap(at point: CGPoint) -> Bool {
         engine.dispatchTap(at: point)
+    }
+
+    /// 手动按宿主坐标触发一次 `.onLongPress` 命中测试（便于单测或自定义手势集成）
+    @discardableResult
+    public func dispatchLongPress(at point: CGPoint) -> Bool {
+        engine.dispatchLongPress(at: point)
     }
 
     /// 返回给定点按下时将会高亮的矩形集合（跨行富文本链接自动合并同组全部行矩形）。
@@ -379,7 +442,7 @@ public final class LayoutMountView: UIView, MountHost {
                 return hit
             }
         }
-        // 否则仅当命中 `.onTap` 区域时由宿主接管；空白区域透传给父级（如 UITableViewCell / UIScrollView）
+        // 否则仅当命中 `.onTap` / `.onLongPress` 区域时由宿主接管；空白区域透传给父级（如 UITableViewCell / UIScrollView）
         return engine.hitTestTapRegion(at: point) != nil ? self : nil
     }
 
@@ -391,8 +454,11 @@ public final class LayoutMountView: UIView, MountHost {
         let point = touch.location(in: self)
         if let region = engine.hitTestTapRegion(at: point) {
             activeTapRegion = region
+            activeLongPressRegion = engine.hitTestLongPressRegion(at: point)
+            didTriggerLongPress = false
             activeHighlightFrames = engine.highlightRegions(for: region).map(\.frame)
             showHighlight(for: region)
+            scheduleLongPressIfNeeded()
         } else {
             super.touchesBegan(touches, with: event)
         }
@@ -405,6 +471,9 @@ public final class LayoutMountView: UIView, MountHost {
         }
         let point = touch.location(in: self)
         let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        if !inside {
+            cancelPendingLongPress()
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         highlightLayer?.isHidden = !inside
@@ -417,19 +486,39 @@ public final class LayoutMountView: UIView, MountHost {
             super.touchesEnded(touches, with: event)
             return
         }
+        let wasLongPress = didTriggerLongPress
         let inside = touches.first.map { touch in
             let point = touch.location(in: self)
             return activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
         } ?? false
-        clearHighlight(animated: inside)
-        if inside {
-            region.spec.action()
+        clearHighlight(animated: inside && !wasLongPress)
+        if inside && !wasLongPress {
+            region.spec.action?()
         }
     }
 
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         clearHighlight(animated: false)
         super.touchesCancelled(touches, with: event)
+    }
+
+    private func scheduleLongPressIfNeeded() {
+        cancelPendingLongPress()
+        guard let lpRegion = activeLongPressRegion, let lpAction = lpRegion.spec.longPressAction else { return }
+        let durationNs = UInt64(lpRegion.spec.minimumLongPressDuration * 1_000_000_000)
+        activeLongPressTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: durationNs)
+            guard !Task.isCancelled, let self, self.activeLongPressRegion?.spec.id == lpRegion.spec.id else { return }
+            self.didTriggerLongPress = true
+            self.activeLongPressTask = nil
+            self.clearHighlight(animated: true)
+            lpAction()
+        }
+    }
+
+    private func cancelPendingLongPress() {
+        activeLongPressTask?.cancel()
+        activeLongPressTask = nil
     }
 
     private func showHighlight(for region: (frame: CGRect, spec: _TapRegionSpec)) {
@@ -481,7 +570,10 @@ public final class LayoutMountView: UIView, MountHost {
     }
 
     private func clearHighlight(animated: Bool = false) {
+        cancelPendingLongPress()
         activeTapRegion = nil
+        activeLongPressRegion = nil
+        didTriggerLongPress = false
         activeHighlightFrames.removeAll(keepingCapacity: true)
         activeHighlightReceiver?.setActiveHighlight(token: nil)
         activeHighlightReceiver = nil
@@ -605,11 +697,39 @@ public final class LayoutMountView: UIView, MountHost {
         if let uiView = view as? UIView {
             applyLayoutFrame(frame, to: uiView)
         } else if let caLayer = view as? CALayer {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            caLayer.isHidden = false
-            caLayer.frame = frame
-            CATransaction.commit()
+            if isAnimatingLayoutTransition, caLayer.frame != .zero, caLayer.frame != frame {
+                let oldBounds = caLayer.bounds
+                let oldPosition = caLayer.position
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                caLayer.isHidden = false
+                caLayer.frame = frame
+                CATransaction.commit()
+
+                let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+                if oldPosition != caLayer.position {
+                    let posAnim = CABasicAnimation(keyPath: "position")
+                    posAnim.fromValue = oldPosition
+                    posAnim.toValue = caLayer.position
+                    posAnim.duration = transitionDuration
+                    posAnim.timingFunction = timing
+                    caLayer.add(posAnim, forKey: "ViewCompose.PositionTransition")
+                }
+                if oldBounds.size != caLayer.bounds.size {
+                    let boundsAnim = CABasicAnimation(keyPath: "bounds")
+                    boundsAnim.fromValue = oldBounds
+                    boundsAnim.toValue = caLayer.bounds
+                    boundsAnim.duration = transitionDuration
+                    boundsAnim.timingFunction = timing
+                    caLayer.add(boundsAnim, forKey: "ViewCompose.BoundsTransition")
+                }
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                caLayer.isHidden = false
+                caLayer.frame = frame
+                CATransaction.commit()
+            }
         }
     }
 }
@@ -625,10 +745,15 @@ public final class LayoutMountView: NSView, MountHost {
     private let engine = MountEngine()
     private weak var lastPool: ViewReusePool?
     private var activeTapRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var activeLongPressRegion: (frame: CGRect, spec: _TapRegionSpec)?
+    private var activeLongPressTask: Task<Void, Never>?
+    private var didTriggerLongPress = false
     private var activeHighlightFrames: [CGRect] = []
     private weak var activeHighlightReceiver: (any _HighlightStateReceiving)?
     private var highlightLayer: CAShapeLayer?
     private var highlightFadeGeneration: UInt64 = 0
+    private var isAnimatingLayoutTransition = false
+    private var transitionDuration: TimeInterval = 0.25
 
     private static let defaultHighlightColor = ComposeColor.dynamic(
         light: .rgba(0, 0, 0, 0.08),
@@ -662,30 +787,59 @@ public final class LayoutMountView: NSView, MountHost {
         origin: CGPoint = .zero,
         scale: CGFloat? = nil,
         visibleRect: CGRect? = nil,
-        reusePool: ViewReusePool? = nil
+        reusePool: ViewReusePool? = nil,
+        animated: Bool = false,
+        animationDuration: TimeInterval = 0.25
     ) {
         wantsLayer = true
         lastPool = reusePool
         clearHighlight()
         let resolvedScale = scale ?? max(1, window?.backingScaleFactor ?? 2)
-        engine.mount(
-            result,
-            in: self,
-            origin: origin,
-            scale: resolvedScale,
-            visibleRect: visibleRect,
-            reusePool: reusePool
-        )
+        let shouldAnimate = animated && window != nil && animationDuration > 0 && mountedCount > 0
+        if shouldAnimate {
+            isAnimatingLayoutTransition = true
+            transitionDuration = animationDuration
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = animationDuration
+                ctx.allowsImplicitAnimation = true
+                self.engine.mount(
+                    result,
+                    in: self,
+                    origin: origin,
+                    scale: resolvedScale,
+                    visibleRect: visibleRect,
+                    reusePool: reusePool
+                )
+            }
+            isAnimatingLayoutTransition = false
+        } else {
+            engine.mount(
+                result,
+                in: self,
+                origin: origin,
+                scale: resolvedScale,
+                visibleRect: visibleRect,
+                reusePool: reusePool
+            )
+        }
         refreshDynamicLayerColors()
     }
 
     public func render<V: View>(
         _ view: V,
         rootID: ViewID = .root,
-        reusePool: ViewReusePool? = nil
+        reusePool: ViewReusePool? = nil,
+        animated: Bool = false,
+        animationDuration: TimeInterval = 0.25
     ) {
         let result = view.layout(in: .exact(width: bounds.width, height: bounds.height), rootID: rootID)
-        render(result, origin: .zero, reusePool: reusePool)
+        render(
+            result,
+            origin: .zero,
+            reusePool: reusePool,
+            animated: animated,
+            animationDuration: animationDuration
+        )
     }
 
     public func unmountAll(reusePool: ViewReusePool? = nil) {
@@ -699,6 +853,12 @@ public final class LayoutMountView: NSView, MountHost {
         engine.dispatchTap(at: point)
     }
 
+    /// 手动按宿主坐标触发一次 `.onLongPress` 命中测试（便于单测或自定义交互集成）
+    @discardableResult
+    public func dispatchLongPress(at point: CGPoint) -> Bool {
+        engine.dispatchLongPress(at: point)
+    }
+
     /// 返回给定点按下时将会高亮的矩形集合（跨行富文本链接自动合并同组全部行矩形）。
     public func highlightRects(at point: CGPoint) -> [CGRect] {
         engine.highlightRects(at: point, clampedTo: bounds)
@@ -710,8 +870,11 @@ public final class LayoutMountView: NSView, MountHost {
         let point = convert(event.locationInWindow, from: nil)
         if let region = engine.hitTestTapRegion(at: point) {
             activeTapRegion = region
+            activeLongPressRegion = engine.hitTestLongPressRegion(at: point)
+            didTriggerLongPress = false
             activeHighlightFrames = engine.highlightRegions(for: region).map(\.frame)
             showHighlight(for: region)
+            scheduleLongPressIfNeeded()
         } else {
             super.mouseDown(with: event)
         }
@@ -724,6 +887,9 @@ public final class LayoutMountView: NSView, MountHost {
         }
         let point = convert(event.locationInWindow, from: nil)
         let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
+        if !inside {
+            cancelPendingLongPress()
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         highlightLayer?.isHidden = !inside
@@ -736,12 +902,32 @@ public final class LayoutMountView: NSView, MountHost {
             super.mouseUp(with: event)
             return
         }
+        let wasLongPress = didTriggerLongPress
         let point = convert(event.locationInWindow, from: nil)
         let inside = activeHighlightFrames.contains { $0.contains(point) } || region.frame.contains(point)
-        clearHighlight(animated: inside)
-        if inside {
-            region.spec.action()
+        clearHighlight(animated: inside && !wasLongPress)
+        if inside && !wasLongPress {
+            region.spec.action?()
         }
+    }
+
+    private func scheduleLongPressIfNeeded() {
+        cancelPendingLongPress()
+        guard let lpRegion = activeLongPressRegion, let lpAction = lpRegion.spec.longPressAction else { return }
+        let durationNs = UInt64(lpRegion.spec.minimumLongPressDuration * 1_000_000_000)
+        activeLongPressTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: durationNs)
+            guard !Task.isCancelled, let self, self.activeLongPressRegion?.spec.id == lpRegion.spec.id else { return }
+            self.didTriggerLongPress = true
+            self.activeLongPressTask = nil
+            self.clearHighlight(animated: true)
+            lpAction()
+        }
+    }
+
+    private func cancelPendingLongPress() {
+        activeLongPressTask?.cancel()
+        activeLongPressTask = nil
     }
 
     private func resolveHighlightCGColor(for spec: _TapRegionSpec) -> CGColor {
@@ -801,7 +987,10 @@ public final class LayoutMountView: NSView, MountHost {
     }
 
     private func clearHighlight(animated: Bool = false) {
+        cancelPendingLongPress()
         activeTapRegion = nil
+        activeLongPressRegion = nil
+        didTriggerLongPress = false
         activeHighlightFrames.removeAll(keepingCapacity: true)
         activeHighlightReceiver?.setActiveHighlight(token: nil)
         activeHighlightReceiver = nil
@@ -913,13 +1102,45 @@ public final class LayoutMountView: NSView, MountHost {
     public func mountApplyFrame(_ frame: CGRect, to view: AnyObject) {
         if let nsView = view as? NSView {
             nsView.isHidden = false
-            nsView.frame = frame
+            if isAnimatingLayoutTransition {
+                nsView.animator().frame = frame
+            } else {
+                nsView.frame = frame
+            }
         } else if let caLayer = view as? CALayer {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            caLayer.isHidden = false
-            caLayer.frame = frame
-            CATransaction.commit()
+            if isAnimatingLayoutTransition, caLayer.frame != .zero, caLayer.frame != frame {
+                let oldBounds = caLayer.bounds
+                let oldPosition = caLayer.position
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                caLayer.isHidden = false
+                caLayer.frame = frame
+                CATransaction.commit()
+
+                let timing = CAMediaTimingFunction(name: .easeInEaseOut)
+                if oldPosition != caLayer.position {
+                    let posAnim = CABasicAnimation(keyPath: "position")
+                    posAnim.fromValue = oldPosition
+                    posAnim.toValue = caLayer.position
+                    posAnim.duration = transitionDuration
+                    posAnim.timingFunction = timing
+                    caLayer.add(posAnim, forKey: "ViewCompose.PositionTransition")
+                }
+                if oldBounds.size != caLayer.bounds.size {
+                    let boundsAnim = CABasicAnimation(keyPath: "bounds")
+                    boundsAnim.fromValue = oldBounds
+                    boundsAnim.toValue = caLayer.bounds
+                    boundsAnim.duration = transitionDuration
+                    boundsAnim.timingFunction = timing
+                    caLayer.add(boundsAnim, forKey: "ViewCompose.BoundsTransition")
+                }
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                caLayer.isHidden = false
+                caLayer.frame = frame
+                CATransaction.commit()
+            }
         }
     }
 }

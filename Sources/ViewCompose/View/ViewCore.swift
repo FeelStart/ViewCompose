@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import LayoutCore
 
 // MARK: - 1. 稳定身份（ViewID）
@@ -86,7 +87,10 @@ struct _TapRegionSpec: Sendable {
     let highlightTargetViewID: ViewID?
     /// 推送给 `highlightTargetViewID` 对应视图的按压态标识（如 `RichText` 的 `spanIndex`）。
     let highlightToken: AnyHashableSendable?
-    let action: @MainActor @Sendable () -> Void
+    let action: (@MainActor @Sendable () -> Void)?
+    /// 可选长按回调（按压超过 `minimumLongPressDuration` 后触发，触发后本次松手不再重复触发 `action`）。
+    let longPressAction: (@MainActor @Sendable () -> Void)?
+    let minimumLongPressDuration: TimeInterval
 
     init(
         id: ViewID,
@@ -97,7 +101,9 @@ struct _TapRegionSpec: Sendable {
         highlightOutsets: EdgeInsets = EdgeInsets(all: 0),
         highlightTargetViewID: ViewID? = nil,
         highlightToken: AnyHashableSendable? = nil,
-        action: @escaping @MainActor @Sendable () -> Void
+        action: (@MainActor @Sendable () -> Void)? = nil,
+        longPressAction: (@MainActor @Sendable () -> Void)? = nil,
+        minimumLongPressDuration: TimeInterval = 0.45
     ) {
         self.id = id
         self.cornerRadius = cornerRadius
@@ -108,6 +114,8 @@ struct _TapRegionSpec: Sendable {
         self.highlightTargetViewID = highlightTargetViewID
         self.highlightToken = highlightToken
         self.action = action
+        self.longPressAction = longPressAction
+        self.minimumLongPressDuration = max(0.1, minimumLongPressDuration)
     }
 }
 

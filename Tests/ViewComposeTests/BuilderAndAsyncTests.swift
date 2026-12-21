@@ -240,3 +240,97 @@ private struct Box: Layout, Sendable {
     #expect(result?.frame.width == 320)
     #expect((result?.frame.height ?? 0) >= 68)
 }
+
+@Test func subtreeMemoizationSkipsBodyAndLayoutWhenKeyConstraintsAndEnvironmentMatch() {
+    final class Counter: @unchecked Sendable {
+        var bodyEvaluations = 0
+    }
+    let counter = Counter()
+    let cache = SubtreeMemoCache(capacity: 16)
+
+    struct CountingCard: View, Sendable {
+        let title: String
+        let counter: Counter
+
+        var body: some View {
+            counter.bodyEvaluations += 1
+            return VStack(spacing: 4) {
+                Text(title, fontSize: 15, weight: .semibold)
+                Divider()
+            }
+            .padding(10)
+        }
+    }
+
+    // 1. 首次求值：miss = 1，bodyEvaluations = 1
+    let r1 = CountingCard(title: "Alpha", counter: counter)
+        .viewID("card-1")
+        .memoized(by: "Alpha", cache: cache)
+        .layout(in: .fixed(width: 240))
+    #expect(counter.bodyEvaluations == 1)
+    #expect(cache.missCount == 1)
+    #expect(cache.hitCount == 0)
+
+    // 2. 同 ViewID + 同 key + 同约束 + 同环境：完全跳过 body 与 layout
+    let r2 = CountingCard(title: "Alpha", counter: counter)
+        .viewID("card-1")
+        .memoized(by: "Alpha", cache: cache)
+        .layout(in: .fixed(width: 240))
+    #expect(counter.bodyEvaluations == 1)
+    #expect(cache.hitCount == 1)
+    #expect(r2.frame == r1.frame)
+
+    // 3. key 变化：触发重新计算
+    _ = CountingCard(title: "Beta", counter: counter)
+        .viewID("card-1")
+        .memoized(by: "Beta", cache: cache)
+        .layout(in: .fixed(width: 240))
+    #expect(counter.bodyEvaluations == 2)
+    #expect(cache.missCount == 2)
+
+    // 4. 约束变化：不误命中旧宽度的缓存
+    _ = CountingCard(title: "Alpha", counter: counter)
+        .viewID("card-1")
+        .memoized(by: "Alpha", cache: cache)
+        .layout(in: .fixed(width: 320))
+    #expect(counter.bodyEvaluations == 3)
+
+    // 5. LayoutEnvironment.displayScale 变化：不误命中旧 scale 下的 Divider 缓存
+    let rScale2 = CountingCard(title: "Alpha", counter: counter)
+        .viewID("card-1")
+        .memoized(by: "Alpha", cache: cache)
+        .layout(in: .fixed(width: 240), environment: LayoutEnvironment(displayScale: 2))
+    #expect(counter.bodyEvaluations == 4)
+    #expect(rScale2.frame.height != r1.frame.height)
+
+    // 6. 不同 ViewID 下即使 key 相同也不会复用错误 ViewID 的 MountSpec
+    let rOtherID = CountingCard(title: "Alpha", counter: counter)
+        .viewID("card-2")
+        .memoized(by: "Alpha", cache: cache)
+        .layout(in: .fixed(width: 240))
+    #expect(counter.bodyEvaluations == 5)
+    #expect(rOtherID.frame == r1.frame)
+}
+
+@Test func hashableViewAutoMemoizedAndLayoutMemoizedWorkCleanly() {
+    struct HashableBadge: View, Hashable, Sendable {
+        let title: String
+        var body: some View {
+            Text(title, fontSize: 13, weight: .bold)
+                .padding(horizontal: 8, vertical: 4)
+        }
+    }
+
+    let cache = SubtreeMemoCache(capacity: 8)
+    let a = HashableBadge(title: "VIP").memoized(cache: cache).layout(in: .atMost(width: 200))
+    let b = HashableBadge(title: "VIP").memoized(cache: cache).layout(in: .atMost(width: 200))
+    #expect(a.frame == b.frame)
+    #expect(cache.missCount == 1)
+    #expect(cache.hitCount == 1)
+
+    let layoutCache = SubtreeMemoCache(capacity: 8)
+    let l1 = FixedSize(width: 80, height: 24).memoized(by: "box", cache: layoutCache).layout(in: .atMost(width: 200))
+    let l2 = FixedSize(width: 80, height: 24).memoized(by: "box", cache: layoutCache).layout(in: .atMost(width: 200))
+    #expect(l1.frame == l2.frame)
+    #expect(layoutCache.hitCount == 1)
+}

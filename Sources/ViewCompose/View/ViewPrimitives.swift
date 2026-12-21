@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import LayoutCore
 
 // MARK: - 1. 通用叶子原语：MountLeaf（正交组合几何 Measure 与渲染蓝图 MountSpec）
@@ -248,6 +249,123 @@ extension WaterfallLayout: View, _ViewLowering where Content: View {
             rawContent: _AnyLayoutChildren(children: _lowerViewChildren(content, id: id))
         )
     }
+}
+
+public extension GridLayout where Content: View {
+    init(
+        columns: Int = 2,
+        columnSpacing: CGFloat = 0,
+        rowSpacing: CGFloat = 0,
+        cellAlignment: Alignment = .fill,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.init(
+            columns: columns,
+            columnSpacing: columnSpacing,
+            rowSpacing: rowSpacing,
+            cellAlignment: cellAlignment,
+            rawContent: content()
+        )
+    }
+}
+
+extension GridLayout: View, _ViewLowering where Content: View {
+    func _makeLayout(id: ViewID) -> any Layout {
+        GridLayout<_AnyLayoutChildren>(
+            columns: columns,
+            columnSpacing: columnSpacing,
+            rowSpacing: rowSpacing,
+            cellAlignment: cellAlignment,
+            rawContent: _AnyLayoutChildren(children: _lowerViewChildren(content, id: id))
+        )
+    }
+}
+
+/// 前景叠层修饰器（与 `.background` 对偶：先测主内容，再将前景叠层按主内容尺寸约束叠加在上方，不改变主内容尺寸）。
+public struct OverlayView<Content: View, Overlay: View>: View, _ViewLowering, _ExplicitViewID, _CornerRadiusProviding {
+    public var alignment: Alignment
+    public var content: Content
+    public var overlay: Overlay
+
+    var _resolvedCornerRadius: CGFloat {
+        (content as? any _CornerRadiusProviding)?._resolvedCornerRadius ?? 0
+    }
+
+    public init(alignment: Alignment = .center, content: Content, overlay: Overlay) {
+        self.alignment = alignment
+        self.content = content
+        self.overlay = overlay
+    }
+
+    func _resolveExplicitViewID(base: ViewID) -> ViewID? {
+        ViewCompose._resolveExplicitViewID(content, base: base)
+    }
+
+    func _makeLayout(id: ViewID) -> any Layout {
+        _OverlayLayout(
+            alignment: alignment,
+            content: _lowerView(content, id: id.branch(0xC41D)),
+            overlay: _lowerView(overlay, id: id.branch(0x0F1A))
+        )
+    }
+}
+
+extension OverlayView: Sendable where Content: Sendable, Overlay: Sendable {}
+
+/// 纯 `Layout` 层前景叠层包装器（不改变主内容测量尺寸）。
+public struct OverlayLayout<Content: Layout, Overlay: Layout>: Layout, _TransparentLayoutWrapper {
+    public var alignment: Alignment
+    public var content: Content
+    public var overlay: Overlay
+
+    var _wrappedLayout: any Layout { content }
+
+    public init(alignment: Alignment = .center, content: Content, overlay: Overlay) {
+        self.alignment = alignment
+        self.content = content
+        self.overlay = overlay
+    }
+
+    public func layout(in constraints: SizeConstraints) -> LayoutResult {
+        _layoutOverlay(alignment: alignment, content: content, overlay: overlay, in: constraints)
+    }
+}
+
+extension OverlayLayout: Sendable where Content: Sendable, Overlay: Sendable {}
+
+private struct _OverlayLayout: Layout, _TransparentLayoutWrapper {
+    let alignment: Alignment
+    let content: any Layout
+    let overlay: any Layout
+
+    var _wrappedLayout: any Layout { content }
+
+    func layout(in constraints: SizeConstraints) -> LayoutResult {
+        _layoutOverlay(alignment: alignment, content: content, overlay: overlay, in: constraints)
+    }
+}
+
+private func _layoutOverlay(
+    alignment: Alignment,
+    content: any Layout,
+    overlay: any Layout,
+    in constraints: SizeConstraints
+) -> LayoutResult {
+    if Task.isCancelled { return LayoutResult() }
+    var base = content.layout(in: constraints)
+    base.frame.origin = .zero
+    let hostSize = base.frame.size
+    let overlayConstraints = SizeConstraints(
+        minWidth: alignment.horizontal == .fill ? hostSize.width : 0,
+        maxWidth: hostSize.width,
+        minHeight: alignment.vertical == .fill ? hostSize.height : 0,
+        maxHeight: hostSize.height
+    )
+    var fg = overlay.layout(in: overlayConstraints)
+    let x = alignment.horizontal.offset(childWidth: fg.frame.width, containerWidth: hostSize.width)
+    let y = alignment.vertical.offset(childHeight: fg.frame.height, containerHeight: hostSize.height)
+    fg.frame.origin = CGPoint(x: x, y: y)
+    return LayoutResult(frame: CGRect(origin: .zero, size: hostSize), children: [base, fg])
 }
 
 // MARK: - 3. 显式身份修饰器（.id(_:)）与背景修饰器（.background(...)）
@@ -595,6 +713,8 @@ public struct RichText: View, Sendable, _ViewLowering {
     /// 链接按下高亮向外扩展边距（默认左右 2pt、上下 1pt，避免贴死文字边缘）。
     public var linkHighlightOutsets: EdgeInsets
     public var onLinkTap: (@MainActor @Sendable (String) -> Void)?
+    /// 可选链接长按回调（如长按复制 URL / 提及菜单，复用宿主统一长按计时）。
+    public var onLinkLongPress: (@MainActor @Sendable (String) -> Void)?
 
     public init(
         _ spec: RichTextSpec,
@@ -603,7 +723,8 @@ public struct RichText: View, Sendable, _ViewLowering {
         linkHighlightedTextColor: ComposeColor? = nil,
         linkHighlightCornerRadius: CGFloat = 4,
         linkHighlightOutsets: EdgeInsets = EdgeInsets(horizontal: 2, vertical: 1),
-        onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil
+        onLinkTap: (@MainActor @Sendable (String) -> Void)? = nil,
+        onLinkLongPress: (@MainActor @Sendable (String) -> Void)? = nil
     ) {
         self.spec = spec
         self.cache = cache
@@ -612,6 +733,7 @@ public struct RichText: View, Sendable, _ViewLowering {
         self.linkHighlightCornerRadius = linkHighlightCornerRadius
         self.linkHighlightOutsets = linkHighlightOutsets
         self.onLinkTap = onLinkTap
+        self.onLinkLongPress = onLinkLongPress
     }
 
     public init(
@@ -741,6 +863,29 @@ public struct RichText: View, Sendable, _ViewLowering {
         return copy
     }
 
+    /// 配置发生截断时末行追加的自定义富文本尾标（如 `TextSpan("… ")` + `TextSpan.link("展开", target: "expand")`）。
+    public func truncationToken(@TextSpanBuilder _ spans: () -> [TextSpan]) -> RichText {
+        var copy = self
+        copy.spec.truncationSpans = spans()
+        return copy
+    }
+
+    /// 快捷配置“省略号 + 可点击展开尾标”（点击后通过 `onLinkTap(target)` 回调）。
+    public func expandToken(
+        _ label: String = "展开",
+        prefix: String = "\u{2026} ",
+        target: String = "expand",
+        color: ComposeColor = 0x2563EB,
+        weight: FontWeight = .semibold
+    ) -> RichText {
+        truncationToken {
+            if !prefix.isEmpty {
+                TextSpan(prefix, color: spec.defaultColor)
+            }
+            TextSpan.link(label, target: target, weight: weight, color: color)
+        }
+    }
+
     public func linkHighlight(
         color: ComposeColor? = nil,
         textColor: ComposeColor? = nil,
@@ -755,6 +900,12 @@ public struct RichText: View, Sendable, _ViewLowering {
         return copy
     }
 
+    public func onLinkLongPress(_ action: @escaping @MainActor @Sendable (String) -> Void) -> RichText {
+        var copy = self
+        copy.onLinkLongPress = action
+        return copy
+    }
+
     func _makeLayout(id: ViewID) -> any Layout {
         _RichTextMountedLayout(
             id: id,
@@ -764,7 +915,8 @@ public struct RichText: View, Sendable, _ViewLowering {
             linkHighlightedTextColor: linkHighlightedTextColor,
             linkHighlightCornerRadius: linkHighlightCornerRadius,
             linkHighlightOutsets: linkHighlightOutsets,
-            onLinkTap: onLinkTap
+            onLinkTap: onLinkTap,
+            onLinkLongPress: onLinkLongPress
         )
     }
 }
@@ -785,6 +937,7 @@ private struct _RichTextMountedLayout: Layout, Sendable {
     let linkHighlightCornerRadius: CGFloat
     let linkHighlightOutsets: EdgeInsets
     let onLinkTap: (@MainActor @Sendable (String) -> Void)?
+    let onLinkLongPress: (@MainActor @Sendable (String) -> Void)?
 
     func layout(in constraints: SizeConstraints) -> LayoutResult {
         let r = RichTextLayout(spec, cache: cache).layout(in: constraints)
@@ -815,7 +968,7 @@ private struct _RichTextMountedLayout: Layout, Sendable {
         )
 
         var linkChildren: [LayoutResult] = []
-        if let onLinkTap, let artifact, !artifact.linkTargets.isEmpty {
+        if (onLinkTap != nil || onLinkLongPress != nil), let artifact, !artifact.linkTargets.isEmpty {
             let resolved = artifact.resolvedLinkRects(inWidth: r.frame.width)
             linkChildren.reserveCapacity(resolved.count)
             for (index, item) in resolved.enumerated() {
@@ -823,6 +976,12 @@ private struct _RichTextMountedLayout: Layout, Sendable {
                 // 同一个跨行链接片段共享同一个 highlightGroupID，按下时整段多行联动高亮
                 let groupID = "\(id.hashValue)-\(item.target.spanIndex)-\(targetLink)"
                 let resolvedHighlightColor = linkHighlightColor ?? item.target.highlightColor
+                let tapAction: (@MainActor @Sendable () -> Void)? = onLinkTap.map { handler in
+                    { @MainActor @Sendable in handler(targetLink) }
+                }
+                let longPressAction: (@MainActor @Sendable () -> Void)? = onLinkLongPress.map { handler in
+                    { @MainActor @Sendable in handler(targetLink) }
+                }
                 let tapSpec = _TapRegionSpec(
                     id: id.child(index),
                     cornerRadius: linkHighlightCornerRadius,
@@ -832,7 +991,8 @@ private struct _RichTextMountedLayout: Layout, Sendable {
                     highlightOutsets: linkHighlightOutsets,
                     highlightTargetViewID: id,
                     highlightToken: AnyHashableSendable(item.target.spanIndex),
-                    action: { onLinkTap(targetLink) }
+                    action: tapAction,
+                    longPressAction: longPressAction
                 )
                 linkChildren.append(LayoutResult(frame: item.rect, payload: tapSpec))
             }
@@ -1102,27 +1262,37 @@ private struct _ImageMeasure: Layout, Sendable {
     }
 }
 
-// MARK: - 4.5 交互修饰器：TappableView（.onTap，保持 Sendable、嵌套不遮挡、圆角高亮与无障碍）
+// MARK: - 4.5 交互修饰器：TappableView（.onTap / .onLongPress，保持 Sendable、嵌套不遮挡、圆角高亮与无障碍）
 
-public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID {
+public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID, _CornerRadiusProviding {
     public var content: Content
     public var cornerRadius: CGFloat?
     public var highlightColor: ComposeColor?
     public var accessibilityLabel: String?
-    public var action: @MainActor @Sendable () -> Void
+    public var action: (@MainActor @Sendable () -> Void)?
+    public var longPressAction: (@MainActor @Sendable () -> Void)?
+    public var minimumLongPressDuration: TimeInterval
+
+    var _resolvedCornerRadius: CGFloat {
+        cornerRadius ?? (content as? any _CornerRadiusProviding)?._resolvedCornerRadius ?? 0
+    }
 
     public init(
         content: Content,
         cornerRadius: CGFloat? = nil,
         highlightColor: ComposeColor? = nil,
         accessibilityLabel: String? = nil,
-        action: @escaping @MainActor @Sendable () -> Void
+        action: (@MainActor @Sendable () -> Void)? = nil,
+        longPressAction: (@MainActor @Sendable () -> Void)? = nil,
+        minimumLongPressDuration: TimeInterval = 0.45
     ) {
         self.content = content
         self.cornerRadius = cornerRadius
         self.highlightColor = highlightColor
         self.accessibilityLabel = accessibilityLabel
         self.action = action
+        self.longPressAction = longPressAction
+        self.minimumLongPressDuration = max(0.1, minimumLongPressDuration)
     }
 
     func _resolveExplicitViewID(base: ViewID) -> ViewID? {
@@ -1130,14 +1300,15 @@ public struct TappableView<Content: View>: View, _ViewLowering, _ExplicitViewID 
     }
 
     func _makeLayout(id: ViewID) -> any Layout {
-        let resolvedCornerRadius = cornerRadius ?? (content as? any _CornerRadiusProviding)?._resolvedCornerRadius ?? 0
         return _TappableLayout(
             id: id,
             child: _lowerView(content, id: id.child(0)),
-            cornerRadius: resolvedCornerRadius,
+            cornerRadius: _resolvedCornerRadius,
             highlightColor: highlightColor,
             accessibilityLabel: accessibilityLabel,
-            action: action
+            action: action,
+            longPressAction: longPressAction,
+            minimumLongPressDuration: minimumLongPressDuration
         )
     }
 }
@@ -1281,7 +1452,9 @@ private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
     let cornerRadius: CGFloat
     let highlightColor: ComposeColor?
     let accessibilityLabel: String?
-    let action: @MainActor @Sendable () -> Void
+    let action: (@MainActor @Sendable () -> Void)?
+    let longPressAction: (@MainActor @Sendable () -> Void)?
+    let minimumLongPressDuration: TimeInterval
 
     var _wrappedLayout: any Layout { child }
 
@@ -1289,13 +1462,15 @@ private struct _TappableLayout: Layout, _TransparentLayoutWrapper {
         var r = child.layout(in: constraints)
         r.frame.origin = .zero
         // 将命中区域挂在父节点 payload 上：前序遍历时外层在前、内层在后，
-        // 宿主逆序命中天然保证内层 .onTap 优先于外层，且零额外 UIView / NSView 开销。
+        // 宿主逆序命中天然保证内层 .onTap / .onLongPress 优先于外层，且零额外 UIView / NSView 开销。
         let tapSpec = _TapRegionSpec(
             id: id.branch(2),
             cornerRadius: cornerRadius,
             accessibilityLabel: accessibilityLabel,
             highlightColor: highlightColor,
-            action: action
+            action: action,
+            longPressAction: longPressAction,
+            minimumLongPressDuration: minimumLongPressDuration
         )
         return LayoutResult(frame: CGRect(origin: .zero, size: r.frame.size), children: [r], payload: tapSpec)
     }
@@ -1362,6 +1537,19 @@ public extension View {
         LayoutPriority(value, child: self)
     }
 
+    /// 指定当前视图在 `GridLayout` 中横向跨越的列数（默认 `1`）。
+    func gridSpan(_ columns: Int) -> LayoutData<GridSpanKey, Self> {
+        layoutData(GridSpanKey.self, max(1, columns))
+    }
+
+    /// 在当前视图上方叠加前景内容（如未读红点、角标、遮罩），不改变当前视图自身测量尺寸。
+    func overlay<O: View>(
+        alignment: Alignment = .center,
+        @ViewBuilder _ content: () -> O
+    ) -> OverlayView<Self, O> {
+        OverlayView(alignment: alignment, content: self, overlay: content())
+    }
+
     func background(
         _ color: ComposeColor,
         cornerRadius: CGFloat = 0,
@@ -1394,6 +1582,47 @@ public extension View {
             accessibilityLabel: accessibilityLabel,
             action: action
         )
+    }
+
+    /// 宿主级统一长按交互（零额外手势/视图开销；与 `.onTap` 可任意顺序组合，长按触发后松手不会重复触发点击）。
+    func onLongPress(
+        minimumDuration: TimeInterval = 0.45,
+        cornerRadius: CGFloat? = nil,
+        highlightColor: ComposeColor? = nil,
+        accessibilityLabel: String? = nil,
+        _ action: @escaping @MainActor @Sendable () -> Void
+    ) -> TappableView<Self> {
+        TappableView(
+            content: self,
+            cornerRadius: cornerRadius,
+            highlightColor: highlightColor,
+            accessibilityLabel: accessibilityLabel,
+            action: nil,
+            longPressAction: action,
+            minimumLongPressDuration: minimumDuration
+        )
+    }
+}
+
+public extension TappableView {
+    /// 与已存在的 `.onTap` 合并为同一命中区域，避免重复嵌套产生双份 tapRegion。
+    func onLongPress(
+        minimumDuration: TimeInterval = 0.45,
+        _ action: @escaping @MainActor @Sendable () -> Void
+    ) -> TappableView<Content> {
+        var copy = self
+        copy.longPressAction = action
+        copy.minimumLongPressDuration = max(0.1, minimumDuration)
+        return copy
+    }
+
+    /// 与已存在的 `.onLongPress` 合并为同一命中区域。
+    func onTap(
+        _ action: @escaping @MainActor @Sendable () -> Void
+    ) -> TappableView<Content> {
+        var copy = self
+        copy.action = action
+        return copy
     }
 }
 

@@ -304,4 +304,68 @@ import ViewCompose
     #expect(counter.count == 1)
 }
 
+@Test @MainActor func richTextExpandTokenAndLongPressCoexistCleanly() {
+    final class EventLog: @unchecked Sendable {
+        var events: [String] = []
+    }
+    let log = EventLog()
+
+    let card = RichText(
+        defaultFontSize: 14,
+        lineSpacing: 3,
+        maxLines: 2,
+        onLinkTap: { target in log.events.append("tap:\(target)") }
+    ) {
+        TextSpan("这是一段非常长的动态正文，用来触发两行截断并在末行自动拼接可点击的展开尾标，同时测试链接长按与外层卡片长按的独立命中与零额外视图开销。")
+    }
+    .expandToken("展开", target: "feed:expand")
+    .onLinkLongPress { target in log.events.append("lpLink:\(target)") }
+    .padding(10)
+    .background(.systemBackground, cornerRadius: 10)
+    .onTap { log.events.append("tap:card") }
+    .onLongPress { log.events.append("lp:card") }
+
+    let result = card.layout(in: .atMost(width: 180))
+    let mountView = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
+    mountView.render(result)
+
+    var artifact: RichTextLayoutArtifact?
+    var richFrame: CGRect = .zero
+    result.visitFrames(scale: 1) { rect, payload in
+        if let spec = payload as? MountSpec, let art = spec.artifact as? RichTextLayoutArtifact {
+            artifact = art
+            richFrame = rect
+        }
+    }
+
+    #expect(artifact?.isTruncated == true)
+    #expect(artifact?.lineCount == 2)
+    let expandTarget = artifact?.resolvedLinkRects(inWidth: richFrame.width).first { $0.target.link == "feed:expand" }
+    #expect(expandTarget != nil)
+
+    if let rect = expandTarget?.rect {
+        let p = CGPoint(x: richFrame.minX + rect.midX, y: richFrame.minY + rect.midY)
+        #expect(mountView.dispatchTap(at: p) == true)
+        #expect(mountView.dispatchLongPress(at: p) == true)
+    }
+
+    // 卡片左上角非链接区域点击与长按分别命中外层卡片
+    let corner = CGPoint(x: 4, y: 4)
+    #expect(mountView.dispatchTap(at: corner) == true)
+    #expect(mountView.dispatchLongPress(at: corner) == true)
+
+    // .onTap().onLongPress() 合并为同一个 tapRegion（外层卡片 1 个 + 展开尾标 1 个 = 2）
+    #expect(mountView.tapRegionCount == 2)
+    #expect(log.events == ["tap:feed:expand", "lpLink:feed:expand", "tap:card", "lp:card"])
+
+    // 验证 animated render 路径可安全执行
+    let expanded = RichText(defaultFontSize: 14, lineSpacing: 3, maxLines: 0) {
+        TextSpan("展开后的完整正文内容")
+    }
+    .padding(10)
+    .background(.systemBackground, cornerRadius: 10)
+    mountView.render(expanded.layout(in: .atMost(width: 180)), animated: true, animationDuration: 0.2)
+    #expect(mountView.mountedCount == 2)
+}
+
 #endif

@@ -1,6 +1,11 @@
 import CoreGraphics
 import Testing
 import ViewCompose
+#if canImport(AppKit) && !targetEnvironment(macCatalyst)
+import AppKit
+#elseif canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - 测试用 Mock 宿主与视图（验证 MountEngine 核心 Diff / Z-Order / ReusePool 正确性）
 
@@ -613,4 +618,59 @@ private struct MockBoxView: View, Sendable {
     imgMount.render(banner)
     #expect(imgMount.mountedCount == 1)
     #expect(imgMount.mountedViewCount == 1)
+}
+
+@Test @MainActor func gridViewOverlayAndComposeLayoutViewAutoManageSubviews() {
+    // 1. 声明式 GridLayout + View .overlay 挂载顺序（前景在后 -> Z-Order 在上）
+    let card = GridLayout(columns: 2, columnSpacing: 8, rowSpacing: 8) {
+        ColorView(0x2563EB, cornerRadius: 8)
+            .size(height: 40)
+            .overlay(alignment: .topTrailing) {
+                ColorView(0xEF4444, cornerRadius: 4).size(width: 8, height: 8)
+            }
+        ColorView(0x059669, cornerRadius: 8).size(height: 40)
+        ColorView(0x7C3AED, cornerRadius: 8).size(height: 30).gridSpan(2)
+    }
+    let result = card.layout(in: .fixed(width: 208))
+    #expect(result.frame == CGRect(x: 0, y: 0, width: 208, height: 78))
+
+    let mount = LayoutMountView(frame: CGRect(origin: .zero, size: result.frame.size))
+    mount.render(result)
+    // 4 个纯 CALayer（3 格 + 1 红点前景），0 原生视图
+    #expect(mount.mountedCount == 4)
+    #expect(mount.mountedViewCount == 0)
+
+    // 2. ComposeLayoutView 零样板自动 addSubview / sizeThatFits / 条件隐藏
+    #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    final class SampleCardHost: ComposeLayoutView {
+        let titleView = NSView()
+        let badgeView = NSView()
+        var showBadge = true
+
+        override var layoutBody: any Layout {
+            HStack(spacing: 8, alignment: .center) {
+                titleView.size(width: 80, height: 24)
+                if showBadge {
+                    badgeView.size(width: 24, height: 16)
+                }
+            }
+            .padding(10)
+        }
+    }
+
+    let host = SampleCardHost(frame: CGRect(x: 0, y: 0, width: 200, height: 60))
+    let fit = host.sizeThatFits(CGSize(width: 200, height: 200))
+    #expect(fit == CGSize(width: 132, height: 44))
+
+    host.layout()
+    #expect(host.titleView.superview === host)
+    #expect(host.badgeView.superview === host)
+    #expect(host.badgeView.isHidden == false)
+    #expect(host.titleView.frame == CGRect(x: 10, y: 18, width: 80, height: 24))
+    #expect(host.badgeView.frame == CGRect(x: 98, y: 22, width: 24, height: 16))
+
+    host.showBadge = false
+    host.layout()
+    #expect(host.badgeView.isHidden == true)
+    #endif
 }

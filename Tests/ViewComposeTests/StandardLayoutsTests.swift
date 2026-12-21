@@ -317,3 +317,36 @@ private struct TaggedBox: Layout, Sendable {
         .layout(in: .atMost(width: 200, height: 150))
     #expect(fitBox.frame == CGRect(x: 0, y: 0, width: 200, height: 100))
 }
+
+@Test func gridLayoutPlacesCellsWithSpanAndRowStretch() {
+    // 3 列，总宽 320，列间距 10 -> 单列宽 (320 - 20) / 3 = 100
+    let grid = GridLayout(columns: 3, columnSpacing: 10, rowSpacing: 8, cellAlignment: .fill) {
+        TaggedBox(50, 30, id: "a")
+        TaggedBox(50, 40, id: "b").gridSpan(2) // 跨 2 列 -> 宽 210，整行高 40
+        TaggedBox(50, 20, id: "c")
+        TaggedBox(50, 20, id: "d")
+        TaggedBox(50, 20, id: "e")
+    }
+    let result = grid.layout(in: .fixed(width: 320))
+    #expect(result.frame == CGRect(x: 0, y: 0, width: 320, height: 68))
+    #expect(result.children.count == 5)
+    // 第一行：a(0..100, h=40), b(110..320, h=40)
+    #expect(result.children[0].frame == CGRect(x: 0, y: 0, width: 100, height: 40))
+    #expect(result.children[1].frame == CGRect(x: 110, y: 0, width: 210, height: 40))
+    // 第二行：y = 48
+    #expect(result.children[2].frame == CGRect(x: 0, y: 48, width: 100, height: 20))
+    #expect(result.children[3].frame == CGRect(x: 110, y: 48, width: 100, height: 20))
+    #expect(result.children[4].frame == CGRect(x: 220, y: 48, width: 100, height: 20))
+}
+
+@Test func overlayPreservesBaseSizeAndAlignsForegroundOnTop() {
+    let layout = TaggedBox(80, 60, id: "avatar")
+        .overlay(alignment: .topTrailing) {
+            TaggedBox(14, 14, id: "dot")
+        }
+    let r = layout.layout(in: .atMost(width: 200))
+    #expect(r.frame == CGRect(x: 0, y: 0, width: 80, height: 60))
+    #expect(r.children.count == 2)
+    #expect(r.children[0].frame == CGRect(x: 0, y: 0, width: 80, height: 60))
+    #expect(r.children[1].frame == CGRect(x: 66, y: 0, width: 14, height: 14))
+}

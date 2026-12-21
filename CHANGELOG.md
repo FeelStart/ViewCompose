@@ -2,6 +2,22 @@
 
 All notable changes to `ViewCompose` will be documented in this file.
 
+## [0.2.0] - 2026-12-21
+
+### Performance & Benchmarks
+- **Subtree Memoization (`SubtreeMemoCache`, `MemoizedView`, `MemoizedLayout`)**: Thread-safe $O(1)$ LRU subtree cache keyed by `(ViewID, Type + Key, SizeConstraints, LayoutEnvironment)` with `.memoized(by:)` and automatic `.memoized()` for `Hashable & Sendable` views/layouts, skipping both `body` evaluation and subtree layout on hits (23.5× faster on 20-card single-item updates in benchmarks).
+- **Automated Benchmark Suite (`ViewComposeBenchmark`)**: Added executable Release benchmark target comparing pure geometry, cold/warm CoreText cards, subtree memoization, Auto Layout `NSStackView` layout & view counts, 10,000-item `LazyList` viewport slicing, and 100-card `Incremental Mount` scrolling.
+
+### Zero-Boilerplate UIKit / AppKit Adoption & Layout Containers
+- **`ComposeLayoutView` (UIKit & AppKit)**: Zero-boilerplate base class for existing native views—override `layoutBody` to get automatic `addSubview`, `layoutSubviews` / `layout`, conditional view hiding, and `sizeThatFits` / `intrinsicContentSize`.
+- **Enhanced `UIView` / `NSView` Adapters**: `applyLayout` now supports `autoAddSubviews` (default `true`), added `measureLayout(in:_:)`, and expanded fluent native modifiers (`.frame`, `.aspectRatio`, `.padding(horizontal:vertical:)`, `.layoutPriority`, `.gridSpan`, `.overlay`).
+- **`GridLayout` & `.overlay(...)`**: Added 2D grid container with column spanning (`GridSpanKey` / `.gridSpan(_:)`) and row-stretch alignment, plus foreground `.overlay(alignment:_:)` (`OverlayView` / `OverlayLayout`) that preserves base measurement size.
+
+### RichText & Host Interaction Enhancements
+- **Clickable Truncation Tail (`truncationSpans` / `.truncationToken` / `.expandToken`)**: `RichText` supports styled, clickable truncation tails (e.g., `"… 展开全文"`) integrated directly into the host hit-test table with zero extra views.
+- **Host-Level Long Press (`.onLongPress` & `RichText.onLinkLongPress`)**: Unified long-press detection on `LayoutMountView` with automatic tap suppression on trigger, drag-out cancellation, and zero-overhead merging when chaining `.onTap(...).onLongPress(...)`.
+- **Animated Layout Transitions**: `LayoutMountView.render(..., animated:animationDuration:)` smoothly animates both native views and pure `CALayer` nodes (`position` & `bounds` transitions).
+
 ## [0.1.0] - 2026-12-21
 
 ### Core Architecture

@@ -298,6 +298,8 @@ public struct RichTextSpec: Hashable, Sendable {
     public var maxLines: Int
     public var truncationMode: TextTruncationMode
     public var truncationToken: String
+    /// 可选自定义富文本截断尾标片段（非 nil 时在发生截断的末行替换 `truncationToken`，支持独立颜色、加粗与可点击 `link`，如 `"… 展开"`）。
+    public var truncationSpans: [TextSpan]?
 
     public init(
         spans: [TextSpan],
@@ -312,7 +314,8 @@ public struct RichTextSpec: Hashable, Sendable {
         letterSpacing: CGFloat = 0,
         maxLines: Int = 0,
         truncationMode: TextTruncationMode = .tail,
-        truncationToken: String = "\u{2026}"
+        truncationToken: String = "\u{2026}",
+        truncationSpans: [TextSpan]? = nil
     ) {
         self.spans = spans
         self.defaultFontName = defaultFontName
@@ -327,6 +330,7 @@ public struct RichTextSpec: Hashable, Sendable {
         self.maxLines = max(0, maxLines)
         self.truncationMode = truncationMode
         self.truncationToken = truncationToken
+        self.truncationSpans = truncationSpans
     }
 
     public var plainText: String {
@@ -1050,28 +1054,83 @@ public struct RichTextLayout: Layout, Sendable {
         let isTruncated = (spec.maxLines > 0 && rawLines.count > spec.maxLines) || lastLineEnd < totalUTF16Length
 
         if isTruncated, let ctTruncation = spec.truncationMode.ctTruncationType, lastLineRange.location < totalUTF16Length {
-            let tokenFont = _resolveCTFont(
-                fontName: spec.defaultFontName,
-                fontSize: spec.defaultFontSize,
-                weight: spec.defaultWeight,
-                design: spec.defaultDesign
-            )
-            let tokenStyle = _SpanStyleBox(
-                color: spec.defaultColor,
-                underline: false,
-                strikethrough: false,
-                fontSize: spec.defaultFontSize
-            )
-            var tokenAttrs: [NSAttributedString.Key: Any] = [
-                NSAttributedString.Key(kCTFontAttributeName as String): tokenFont,
-                NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
-                _richTextStyleAttrKey: tokenStyle,
-            ]
-            if spec.letterSpacing != 0 {
-                tokenAttrs[NSAttributedString.Key(kCTKernAttributeName as String)] = NSNumber(value: Double(spec.letterSpacing))
+            let tokenAttributed: NSAttributedString
+            if let customSpans = spec.truncationSpans, !customSpans.isEmpty {
+                let built = NSMutableAttributedString()
+                let baseSpanIndex = spec.spans.count
+                for (offset, span) in customSpans.enumerated() where span.attachment != nil || !span.text.isEmpty {
+                    let fontSize = span.fontSize ?? spec.defaultFontSize
+                    let font = _resolveCTFont(
+                        fontName: span.fontName ?? spec.defaultFontName,
+                        fontSize: fontSize,
+                        weight: span.weight ?? spec.defaultWeight,
+                        design: span.design ?? spec.defaultDesign
+                    )
+                    let resolvedColor = span.color ?? (span.link != nil ? ComposeColor.hex(0x2563EB) : spec.defaultColor)
+                    let styleBox = _SpanStyleBox(
+                        color: resolvedColor,
+                        underline: span.underline,
+                        strikethrough: span.strikethrough,
+                        fontSize: fontSize
+                    )
+                    var attrs: [NSAttributedString.Key: Any] = [
+                        NSAttributedString.Key(kCTFontAttributeName as String): font,
+                        NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+                        _richTextStyleAttrKey: styleBox,
+                    ]
+                    if spec.letterSpacing != 0 && span.attachment == nil {
+                        attrs[NSAttributedString.Key(kCTKernAttributeName as String)] = NSNumber(value: Double(spec.letterSpacing))
+                    }
+                    let segmentString: String
+                    if let attachment = span.attachment {
+                        let box = makeAttachmentBox(attachment, referenceFont: font)
+                        attrs[_richTextAttachmentAttrKey] = box
+                        if let delegate = _makeAttachmentRunDelegate(box: box) {
+                            attrs[NSAttributedString.Key(kCTRunDelegateAttributeName as String)] = delegate
+                        }
+                        segmentString = "\u{FFFC}"
+                    } else {
+                        segmentString = span.text
+                    }
+                    if let link = span.link {
+                        hasLinks = true
+                        let resolvedHighlight = span.highlightColor ?? resolvedColor.opacity(0.16)
+                        attrs[_richTextLinkAttrKey] = _LinkSpanBox(
+                            spanIndex: baseSpanIndex + offset,
+                            link: link,
+                            text: span.accessibilityLabel ?? span.text,
+                            linkAccessibilityLabel: span.accessibilityLabel,
+                            highlightColor: resolvedHighlight,
+                            highlightedTextColor: span.highlightedTextColor
+                        )
+                    }
+                    built.append(NSAttributedString(string: segmentString, attributes: attrs))
+                }
+                tokenAttributed = built
+            } else {
+                let tokenFont = _resolveCTFont(
+                    fontName: spec.defaultFontName,
+                    fontSize: spec.defaultFontSize,
+                    weight: spec.defaultWeight,
+                    design: spec.defaultDesign
+                )
+                let tokenStyle = _SpanStyleBox(
+                    color: spec.defaultColor,
+                    underline: false,
+                    strikethrough: false,
+                    fontSize: spec.defaultFontSize
+                )
+                var tokenAttrs: [NSAttributedString.Key: Any] = [
+                    NSAttributedString.Key(kCTFontAttributeName as String): tokenFont,
+                    NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+                    _richTextStyleAttrKey: tokenStyle,
+                ]
+                if spec.letterSpacing != 0 {
+                    tokenAttrs[NSAttributedString.Key(kCTKernAttributeName as String)] = NSNumber(value: Double(spec.letterSpacing))
+                }
+                let tokenString = spec.truncationToken.isEmpty ? "\u{2026}" : spec.truncationToken
+                tokenAttributed = NSAttributedString(string: tokenString, attributes: tokenAttrs)
             }
-            let tokenString = spec.truncationToken.isEmpty ? "\u{2026}" : spec.truncationToken
-            let tokenAttributed = NSAttributedString(string: tokenString, attributes: tokenAttrs)
             let tokenLine = CTLineCreateWithAttributedString(tokenAttributed)
 
             let remainingLength = totalUTF16Length - lastLineRange.location

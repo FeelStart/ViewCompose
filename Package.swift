@@ -14,6 +14,11 @@ let package = Package(
     targets: [
         .target(name: "LayoutCore"),
         .target(name: "ViewCompose", dependencies: ["LayoutCore"]),
+        .executableTarget(
+            name: "ViewComposeBenchmark",
+            dependencies: ["ViewCompose"],
+            path: "Benchmarks/ViewComposeBenchmark"
+        ),
         .testTarget(name: "LayoutCoreTests", dependencies: ["LayoutCore"]),
         .testTarget(name: "ViewComposeTests", dependencies: ["ViewCompose"]),
     ]

@@ -96,28 +96,42 @@ final class ArticleViewController: ComposeHostingController {
     - `LayoutBuilder`（`@LayoutBuilder`）
     - `LayoutData`（开放 `LayoutDataKey`、`AlignmentLine`、`LayoutEnvironment` `@TaskLocal`、`IntrinsicSizeProviding` 与多载荷聚合）
     - `StandardLayouts`（`HStack` / `VStack` / `ZStack` 支持 `.fill` 与 `.firstBaseline`、`Padding` / `Sized` / `Frame` / `AspectRatio` / `FixedSize` / `FlexibleSize` / `Weight` / `LayoutPriority` / `Spacer`）
-    - `AdvancedLayouts`（`FlowLayout` / `WaterfallLayout`）
+    - `AdvancedLayouts`（`FlowLayout` / `WaterfallLayout` / `GridLayout` 含 `.gridSpan(_:)`）
     - `TextLayout`（CoreText 后台排版、`FontWeight` / `FontDesign` / `TextAlignment` / `TextTruncationMode`、最小行高、字距、下划线/删除线与 $O(1)$ LRU `TextLayoutCache`）
-    - `RichTextLayout`（`TextSpan`、`@TextSpanBuilder`、内联图文附件 `RichTextAttachment`、跨行链接命中区、按压变字色与 $O(1)$ LRU `RichTextLayoutCache`）
+    - `RichTextLayout`（`TextSpan`、`@TextSpanBuilder`、内联图文附件 `RichTextAttachment`、截断末行可点击尾标 `truncationSpans` / `.expandToken(...)`、跨行链接命中区、按压变字色与 $O(1)$ LRU `RichTextLayoutCache`）
   - `View/`：
     - `ViewCore` / `ViewBuilder` / `ComposeColor`（支持 Hex/RGBA、`.opacity(_:)`、Dark Mode 动态色与系统语义色）
-    - `ViewPrimitives`（`View` 协议、`@ViewBuilder`、`ViewID`、`MountSpec`、`MountLeaf`、`Text`、`RichText`、`ColorView`、`Divider`、`Image` 含 `ComposeCGImage` 与圆角边框、`Button`、`.onTap`、`PlatformView`、`HostedView`）
-    - `MountEngine`（按 `ViewID` Diff、`UIView`/`NSView` 与纯 `CALayer` 混排 Z-Order、宿主级统一 Hit-Test 与多矩形分组高亮、`visibleRect` 增量挂载与 `ViewReusePool`）
+    - `ViewPrimitives`（`View` 协议、`@ViewBuilder`、`ViewID`、`MountSpec`、`MountLeaf`、`Text`、`RichText`、`ColorView`、`Divider`、`Image` 含 `ComposeCGImage` 与圆角边框、`Button`、`.overlay(...)`、`.onTap` / `.onLongPress`、`PlatformView`、`HostedView`）
+    - `MountEngine`（按 `ViewID` Diff、`UIView`/`NSView` 与纯 `CALayer` 混排 Z-Order、宿主级统一点击/长按 Hit-Test 与多矩形分组高亮、`animated` 布局过渡动效、`visibleRect` 增量挂载与 `ViewReusePool`）
   - `Runtime/`：
     - `ListEngine`（`HeightIndex` Order-Statistic B-Tree、`ScrollAnchorResolver`、`LazyList`）
-    - `AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度与 $O(1)$ LRU `LayoutResultCache`）
+    - `AsyncLayout`（`AsyncLayoutScheduler` Single-Flight 调度、$O(1)$ LRU `LayoutResultCache` 与子树记忆化 `SubtreeMemoCache` / `.memoized()`）
     - `ReactiveLayout`（Swift `Observation` 驱动、`InitialLayoutMode.syncFirstFrame` 与 RunLoop `.beforeCommit` 合批）
   - `Platform/`：
     - `ComposeHostingController`（UIKit / AppKit 声明式 VC 宿主）
     - `ComposeTableView`（iOS 声明式高性能列表，支持 `applyItems` 增量差分、后台时间片预算预热与 `scrollViewDelegate` 转发）
-    - `UIKitAdapter`（`ViewLeaf`、`UIView.applyLayout`、`Bound` / `.bind`）与 `AppKitAdapter`（`NSViewLeaf`、`NSView.applyLayout`）
+    - `UIKitAdapter`（`ComposeLayoutView` 零样板基类、`ViewLeaf`、`UIView.applyLayout` / `measureLayout`、`Bound` / `.bind`）与 `AppKitAdapter`（`ComposeLayoutView`、`NSViewLeaf`、`NSView.applyLayout` / `measureLayout`）
   - `ViewCompose.swift`：总入口，重新导出 `LayoutCore` 并提供 `visitFrames(origin:scale:visibleRect:_:)` 绝对坐标展开、视口剪枝与边缘像素对齐。
+
+## 性能基准（Benchmark）
+
+在 Apple Silicon（macOS 14+，Release 构建 `swift run -c release ViewComposeBenchmark`）下的实测数据：
+
+| 场景 | 平均耗时 / 视图数 | 对比说明 |
+|---|---|---|
+| 纯几何 20 行复杂嵌套树（100+ 节点） | **245.9 µs / 帧** | 单遍值类型求解，无约束求解器开销 |
+| 复杂富文本卡片冷排（CoreText + 内联徽章 + 链接） | **328.6 µs / 张** | 相比等价 Auto Layout `NSStackView`（1456.4 µs）快 **4.4×** |
+| 复杂富文本卡片热排（CoreText LRU 命中） | **72.1 µs / 张** | 相比 Auto Layout 快 **20.2×** |
+| 20 张卡片局部刷新（1 张变化）：无记忆化 vs `.memoized()` | **1523.3 µs → 64.7 µs** | 子树记忆化跳过 19 张未变卡片，提速 **23.5×** |
+| 单张卡片原生视图数（CALayer 扁平化） | **8 个原生视图** | 相比 Auto Layout `NSStackView`（25 个原生视图）减少 **68%**（含 2 个零视图链接命中区） |
+| 万级列表视口裁剪（10,000 items `LazyList`） | **0.45 µs / 次** | Order-Statistic B-Tree $O(\log N)$ 检索 |
+| 100 张卡片长页 `Incremental Mount` 滚动刷新 | **192.7 µs / 次** | 仅常驻视口内 37 个原生视图，离屏自动回池 |
 
 ## 安装（Swift Package Manager）
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FeelStart/ViewCompose.git", from: "0.1.0")
+    .package(url: "https://github.com/FeelStart/ViewCompose.git", from: "0.2.0")
 ]
 ```
 
@@ -147,8 +161,11 @@ swift run --package-path Examples/macOSDemo ViewComposeDemoMacOS --smoke
 # 单独打开 iOS Demo 工程
 open Examples/iOSDemo/ViewComposeDemoIOS.xcodeproj
 
-# 运行单元测试（60+ tests）
+# 运行单元测试（66 tests）
 swift test
+
+# 运行 Release 性能基准测试
+swift run -c release ViewComposeBenchmark
 ```
 
 ## 开源协议
